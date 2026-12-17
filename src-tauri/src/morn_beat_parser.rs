@@ -1,0 +1,147 @@
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+use crate::models::{ParsedChart, ParsedNote};
+
+fn bpm_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)bpm\s*[:=]?\s*(\d+(?:\.\d+)?)").expect("valid bpm regex"))
+}
+
+fn strip_comment(line: &str) -> &str {
+    match line.find("//") {
+        Some(idx) => &line[..idx],
+        None => line,
+    }
+}
+
+fn tokenize_measure(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut result = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if matches!(c, ' ' | '\t' | '|' | ',') {
+            i += 1;
+            continue;
+        }
+        if c == '[' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&ch| ch == ']') {
+                let end = i + 1 + rel_end;
+                let group: String = chars[i + 1..end].iter().collect();
+                result.push(group);
+                i = end + 1;
+                continue;
+            }
+        }
+        result.push(c.to_string());
+        i += 1;
+    }
+    result
+}
+
+pub fn map_char_to_channel(ch: char) -> &'static str {
+    match ch {
+        '1' | '2' | '3' | '4' | 'v' => "11", // 기본/좌측 액션
+        '5' | '6' | '7' | '8' | '9' => "14", // 보조/우측 액션
+        'i' | 'e' | 'b' | 'f' => "18",       // 연출/종료 이벤트
+        _ => "12",
+    }
+}
+
+/// Pastel☆Parade MornBeatScore 텍스트 여부 판별
+pub fn looks_like_morn_beat_score(_name: &str, text: &str) -> bool {
+    if text.trim().is_empty() || text.len() < 16 {
+        return false;
+    }
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('{')
+        || trimmed.starts_with('<')
+        || trimmed
+            .as_bytes()
+            .get(..7)
+            .map(|b| b.eq_ignore_ascii_case(b"Shader "))
+            .unwrap_or(false)
+    {
+        return false;
+    }
+
+    let mut score_lines = 0usize;
+    let mut total_lines = 0usize;
+    let mut zero_count = 0usize;
+
+    for raw_line in text.split('\n') {
+        let line = strip_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        total_lines += 1;
+        let char_len = line.chars().count();
+        if (4..=80).contains(&char_len)
+            && line.chars().all(|c| {
+                c.is_alphanumeric() || matches!(c, '-' | '[' | ']' | '_' | '.' | ' ' | ',' | '/')
+            })
+        {
+            let z = line.chars().filter(|&c| c == '0' || c == '-').count();
+            if z >= 2 {
+                score_lines += 1;
+                zero_count += z;
+            }
+        }
+    }
+
+    score_lines >= 4 && score_lines * 2 >= total_lines && zero_count >= 16
+}
+
+/// MornBeatScore 마디 텍스트 파싱
+pub fn parse_chart(_id: &str, name: &str, raw_text: &str, default_bpm: f64) -> ParsedChart {
+    let mut bpm = default_bpm;
+    if let Some(caps) = bpm_regex().captures(raw_text) {
+        if let Some(m) = caps.get(1) {
+            if let Ok(parsed_bpm) = m.as_str().parse::<f64>() {
+                if (30.0..=400.0).contains(&parsed_bpm) {
+                    bpm = parsed_bpm;
+                }
+            }
+        }
+    }
+
+    let mut notes = Vec::new();
+    let mut measure = 0usize;
+
+    for raw_line in raw_text.split('\n') {
+        let line = strip_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let tokens = tokenize_measure(line);
+        if tokens.is_empty() {
+            continue;
+        }
+        let token_count = tokens.len() as f64;
+        for (i, tok) in tokens.iter().enumerate() {
+            let frac = (i as f64) / token_count;
+            for ch in tok.chars() {
+                if matches!(ch, '0' | '-' | '.' | '_' | ' ' | ',' | '/') {
+                    continue;
+                }
+                let channel = map_char_to_channel(ch);
+                notes.push(ParsedNote {
+                    measure,
+                    fraction: frac,
+                    action_char: ch,
+                    channel,
+                });
+            }
+        }
+        measure += 1;
+    }
+
+    ParsedChart {
+        name: name.to_string(),
+        initial_bpm: bpm,
+        measure_count: measure,
+        notes,
+    }
+}

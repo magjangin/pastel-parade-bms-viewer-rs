@@ -1,0 +1,716 @@
+import { useEffect, useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import {
+  CheckSquare,
+  Copy,
+  Download,
+  FileCode2,
+  FolderOpen,
+  Image as ImageIcon,
+  Loader2,
+  Music2,
+  Package,
+  RefreshCw,
+  Search,
+  Square,
+} from "lucide-react";
+import type {
+  ChartDetailResponse,
+  ChartSummary,
+  ExportBatchResult,
+  ExportOptions,
+  ScanResponse,
+} from "./types";
+
+type TabKey = "bms" | "raw" | "wav" | "export";
+
+export default function App() {
+  const [gameRoot, setGameRoot] = useState("");
+  const [scanData, setScanData] = useState<ScanResponse | null>(null);
+  const [scanning, setScanning] = useState(false);
+
+  const [query, setQuery] = useState("");
+  const [groupFilter, setGroupFilter] = useState("ALL");
+  const [coverFilter, setCoverFilter] = useState<"ALL" | "WITH" | "WITHOUT">("ALL");
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+
+  const [detail, setDetail] = useState<ChartDetailResponse | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [activeTab, setActiveTab] = useState<TabKey>("bms");
+
+  const [exportOptions, setExportOptions] = useState<ExportOptions>({
+    includeBms: true,
+    includeRawScore: true,
+    includeCover: true,
+  });
+  const [exportOutDir, setExportOutDir] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportResult, setExportResult] = useState<ExportBatchResult | null>(null);
+
+  const [status, setStatus] = useState("초기화 중...");
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const defPath = await invoke<string>("get_default_path");
+        setGameRoot(defPath);
+        await runScan(defPath);
+      } catch (e) {
+        setStatus(`초기화 오류: ${String(e)}`);
+      }
+    })();
+  }, []);
+
+  async function runScan(targetPath?: string) {
+    const pathToUse = (targetPath ?? gameRoot).trim();
+    setScanning(true);
+    setStatus("게임 에셋 병렬 스캔 중...");
+    try {
+      const res = await invoke<ScanResponse>("scan_library", {
+        path: pathToUse || null,
+      });
+      setScanData(res);
+      setGameRoot(res.gameRoot);
+      setCheckedIds(new Set());
+      setStatus(
+        `${res.totalCharts}개 채보 스캔 완료 (커버 ${res.withCoverCount}개, ${res.durationMs}ms)`
+      );
+      if (res.charts.length > 0) {
+        selectChart(res.charts[0].id);
+      } else {
+        setSelectedId(null);
+        setDetail(null);
+      }
+    } catch (e) {
+      setStatus(`스캔 실패: ${String(e)}`);
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function handlePickGameFolder() {
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: "PastelParade 설치 폴더 선택",
+      defaultPath: gameRoot || undefined,
+    });
+    if (typeof picked === "string" && picked) {
+      setGameRoot(picked);
+      await runScan(picked);
+    }
+  }
+
+  async function selectChart(id: string) {
+    setSelectedId(id);
+    setLoadingDetail(true);
+    setStatus(`${id} 로드 중...`);
+    try {
+      const res = await invoke<ChartDetailResponse>("load_chart_detail", { id });
+      setDetail(res);
+      setStatus(
+        `${res.name} 로드 완료 (마디 ${res.measureCount}, 노트 ${res.noteCount}, ${res.loadMs}ms)`
+      );
+    } catch (e) {
+      setStatus(`채보 로드 실패: ${String(e)}`);
+    } finally {
+      setLoadingDetail(false);
+    }
+  }
+
+  const stageGroups = useMemo(() => {
+    if (!scanData) return [];
+    const set = new Set<string>();
+    for (const c of scanData.charts) {
+      set.add(c.stageGroup);
+    }
+    return Array.from(set).sort();
+  }, [scanData]);
+
+  const filteredCharts = useMemo<ChartSummary[]>(() => {
+    if (!scanData) return [];
+    const q = query.trim().toLowerCase();
+    return scanData.charts.filter((c) => {
+      if (groupFilter !== "ALL" && c.stageGroup !== groupFilter) return false;
+      if (coverFilter === "WITH" && !c.hasCover) return false;
+      if (coverFilter === "WITHOUT" && c.hasCover) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        c.sourceFile.toLowerCase().includes(q) ||
+        (c.coverName && c.coverName.toLowerCase().includes(q))
+      );
+    });
+  }, [scanData, query, groupFilter, coverFilter]);
+
+  function toggleCheck(id: string) {
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleAllFiltered() {
+    const allChecked =
+      filteredCharts.length > 0 && filteredCharts.every((c) => checkedIds.has(c.id));
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (allChecked) {
+        for (const c of filteredCharts) next.delete(c.id);
+      } else {
+        for (const c of filteredCharts) next.add(c.id);
+      }
+      return next;
+    });
+  }
+
+  async function copyText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus(`${label} 텍스트를 클립보드에 복사했습니다.`);
+    } catch (e) {
+      setStatus(`복사 실패: ${String(e)}`);
+    }
+  }
+
+  async function saveSingleText(defaultFileName: string, ext: string, content: string) {
+    const path = await save({
+      title: `${defaultFileName} 저장`,
+      defaultPath: defaultFileName,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    });
+    if (!path) return;
+    try {
+      const bytes = await invoke<number>("save_text_file", { path, content });
+      setStatus(`저장 완료: ${path} (${bytes.toLocaleString()} bytes)`);
+    } catch (e) {
+      setStatus(`저장 실패: ${String(e)}`);
+    }
+  }
+
+  async function runExport(ids: string[]) {
+    if (ids.length === 0) return;
+    let outDir = exportOutDir.trim();
+    if (!outDir) {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "추출할 상위 폴더 선택",
+      });
+      if (typeof picked !== "string" || !picked) return;
+      outDir = picked;
+      setExportOutDir(picked);
+    }
+
+    setExporting(true);
+    setActiveTab("export");
+    setStatus(`${ids.length}개 채보 병렬 추출 중...`);
+    try {
+      const res = await invoke<ExportBatchResult>("export_charts", {
+        ids,
+        outputDir: outDir,
+        options: exportOptions,
+      });
+      setExportResult(res);
+      setStatus(
+        `추출 완료: 성공 ${res.succeeded} / 실패 ${res.failed} (${res.durationMs}ms)`
+      );
+    } catch (e) {
+      setStatus(`추출 실패: ${String(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  async function handlePickExportFolder() {
+    const picked = await open({
+      directory: true,
+      multiple: false,
+      title: "추출 출력 폴더 선택",
+      defaultPath: exportOutDir || undefined,
+    });
+    if (typeof picked === "string" && picked) {
+      setExportOutDir(picked);
+    }
+  }
+
+  async function handleOpenFolder(path: string) {
+    try {
+      await invoke("open_folder", { path });
+    } catch (e) {
+      setStatus(`폴더 열기 실패: ${String(e)}`);
+    }
+  }
+
+  const allFilteredChecked =
+    filteredCharts.length > 0 && filteredCharts.every((c) => checkedIds.has(c.id));
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="brand">
+          <Music2 size={18} color="#f472b6" />
+          <span className="brand-title">Pastel☆Parade BMS Viewer RS</span>
+          <span className="brand-pill">Tauri v2 · Rust · Unity 6</span>
+        </div>
+
+        <div className="path-bar">
+          <input
+            className="text-input"
+            value={gameRoot}
+            onChange={(e) => setGameRoot(e.target.value)}
+            placeholder="PastelParade 설치 폴더 경로"
+          />
+          <button className="btn" onClick={handlePickGameFolder} disabled={scanning}>
+            <FolderOpen size={14} /> 폴더
+          </button>
+          <button
+            className="btn btn-primary"
+            onClick={() => runScan()}
+            disabled={scanning}
+          >
+            {scanning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+            스캔
+          </button>
+        </div>
+      </header>
+
+      <main className="workspace">
+        {/* 좌측 채보 목록 */}
+        <section className="left-pane">
+          <div className="left-controls">
+            <div className="search-row">
+              <div className="search-box">
+                <Search size={14} color="#8b9bb4" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="채보명, 에셋 파일명, 커버명 검색..."
+                />
+              </div>
+              <select
+                className="select"
+                value={coverFilter}
+                onChange={(e) =>
+                  setCoverFilter(e.target.value as "ALL" | "WITH" | "WITHOUT")
+                }
+              >
+                <option value="ALL">커버 전체</option>
+                <option value="WITH">커버 있음</option>
+                <option value="WITHOUT">커버 없음</option>
+              </select>
+            </div>
+
+            <div className="cat-pills">
+              <button
+                className={`pill ${groupFilter === "ALL" ? "active" : ""}`}
+                onClick={() => setGroupFilter("ALL")}
+              >
+                전체 ({scanData?.totalCharts ?? 0})
+              </button>
+              {stageGroups.map((g) => (
+                <button
+                  key={g}
+                  className={`pill ${groupFilter === g ? "active" : ""}`}
+                  onClick={() => setGroupFilter(g)}
+                >
+                  {g}
+                </button>
+              ))}
+            </div>
+
+            <div className="bulk-row">
+              <button
+                className="btn"
+                style={{ padding: "4px 8px", fontSize: "11px" }}
+                onClick={toggleAllFiltered}
+                disabled={filteredCharts.length === 0}
+              >
+                {allFilteredChecked ? <CheckSquare size={13} /> : <Square size={13} />}
+                필터 전체 {allFilteredChecked ? "해제" : "선택"} ({filteredCharts.length})
+              </button>
+
+              <button
+                className="btn btn-sky"
+                style={{ padding: "4px 9px", fontSize: "11px" }}
+                disabled={checkedIds.size === 0 || exporting}
+                onClick={() => runExport(Array.from(checkedIds))}
+              >
+                <Package size={13} /> 선택 추출 ({checkedIds.size})
+              </button>
+            </div>
+          </div>
+
+          <div className="song-list">
+            {filteredCharts.map((c) => {
+              const isSelected = c.id === selectedId;
+              const isChecked = checkedIds.has(c.id);
+              return (
+                <div
+                  key={c.id}
+                  className={`song-row ${isSelected ? "selected" : ""}`}
+                  onClick={() => selectChart(c.id)}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggleCheck(c.id)}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div className="song-title">{c.name}</div>
+                    <div className="song-meta">
+                      {c.sourceFile} · BPM {c.bpm} · {c.measureCount}마디 · {c.noteCount}노트
+                    </div>
+                  </div>
+                  <span
+                    className={`badge ${c.hasCover ? "badge-cover" : "badge-nocover"}`}
+                  >
+                    {c.hasCover ? "COVER" : "NO IMG"}
+                  </span>
+                </div>
+              );
+            })}
+            {filteredCharts.length === 0 && (
+              <div style={{ padding: 24, textAlign: "center", color: "#8b9bb4" }}>
+                {scanning ? "스캔 중..." : "표시할 채보가 없습니다."}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 우측 상세/뷰어 */}
+        <section className="right-pane">
+          <div className="detail-header">
+            <div className="cover-box">
+              {detail?.coverDataUrl ? (
+                <img src={detail.coverDataUrl} alt={detail.coverName ?? detail.name} />
+              ) : (
+                <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                  <ImageIcon size={14} /> 커버 없음
+                </span>
+              )}
+            </div>
+
+            <div className="detail-info">
+              <div className="detail-title">
+                {detail ? detail.name : "채보를 선택하세요"}
+                {loadingDetail && (
+                  <Loader2
+                    size={14}
+                    className="spin"
+                    style={{ marginLeft: 8, verticalAlign: "middle" }}
+                  />
+                )}
+              </div>
+              {detail && (
+                <div className="detail-sub">
+                  <span>출처: {detail.sourceFile}</span>
+                  <span>BPM: {detail.bpm}</span>
+                  <span>마디: {detail.measureCount}</span>
+                  <span>노트: {detail.noteCount}</span>
+                  <span>
+                    커버: {detail.coverName ?? "없음"}
+                    {detail.coverWidth && detail.coverHeight
+                      ? ` (${detail.coverWidth}×${detail.coverHeight})`
+                      : ""}
+                  </span>
+                  {Object.entries(detail.channelCounts).map(([ch, cnt]) => (
+                    <span key={ch} className="badge badge-ch">
+                      CH {ch}: {cnt}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              className="btn btn-primary"
+              disabled={!detail || exporting}
+              onClick={() => detail && runExport([detail.id])}
+            >
+              <Package size={14} /> 패키지 추출
+            </button>
+          </div>
+
+          <div className="tab-bar">
+            <div className="tabs">
+              <button
+                className={`tab-btn ${activeTab === "bms" ? "active" : ""}`}
+                onClick={() => setActiveTab("bms")}
+              >
+                BMS 뷰어
+              </button>
+              <button
+                className={`tab-btn ${activeTab === "raw" ? "active" : ""}`}
+                onClick={() => setActiveTab("raw")}
+              >
+                원본 score.txt
+              </button>
+              <button
+                className={`tab-btn ${activeTab === "wav" ? "active" : ""}`}
+                onClick={() => setActiveTab("wav")}
+              >
+                WAV 매핑 ({detail?.wavMappings.length ?? 0})
+              </button>
+              <button
+                className={`tab-btn ${activeTab === "export" ? "active" : ""}`}
+                onClick={() => setActiveTab("export")}
+              >
+                일괄 추출
+              </button>
+            </div>
+          </div>
+
+          <div className="tab-body">
+            {activeTab === "bms" && (
+              <>
+                <div className="diff-bar">
+                  <span style={{ color: "#8b9bb4", fontSize: 12 }}>
+                    프로필: <code>pastel_parade</code> · 채널 11(좌/기본) / 14(우/보조) /
+                    18(연출·종료)
+                  </span>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      className="btn"
+                      disabled={!detail}
+                      onClick={() => detail && copyText(detail.bmsText, "BMS")}
+                    >
+                      <Copy size={13} /> 복사
+                    </button>
+                    <button
+                      className="btn btn-sky"
+                      disabled={!detail}
+                      onClick={() =>
+                        detail &&
+                        saveSingleText(`${detail.name}.bms`, "bms", detail.bmsText)
+                      }
+                    >
+                      <Download size={13} /> .bms 저장
+                    </button>
+                  </div>
+                </div>
+                <pre className="bms-viewer">
+                  {detail?.bmsText ?? "좌측 목록에서 채보를 선택하면 BMS가 표시됩니다."}
+                </pre>
+              </>
+            )}
+
+            {activeTab === "raw" && (
+              <>
+                <div className="diff-bar">
+                  <span style={{ color: "#8b9bb4", fontSize: 12 }}>
+                    원본 MornBeatScore 텍스트 ({detail?.rawScoreText.length ?? 0} chars)
+                  </span>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      className="btn"
+                      disabled={!detail}
+                      onClick={() => detail && copyText(detail.rawScoreText, "원본 score.txt")}
+                    >
+                      <Copy size={13} /> 복사
+                    </button>
+                    <button
+                      className="btn btn-sky"
+                      disabled={!detail}
+                      onClick={() =>
+                        detail &&
+                        saveSingleText(`${detail.name}.txt`, "txt", detail.rawScoreText)
+                      }
+                    >
+                      <FileCode2 size={13} /> .txt 저장
+                    </button>
+                  </div>
+                </div>
+                <pre className="bms-viewer">
+                  {detail?.rawScoreText ?? "채보를 선택하세요."}
+                </pre>
+              </>
+            )}
+
+            {activeTab === "wav" && (
+              <div className="settings-card">
+                <table className="wav-table">
+                  <thead>
+                    <tr>
+                      <th>코드</th>
+                      <th>액션 문자</th>
+                      <th>채널</th>
+                      <th>매핑 파일명</th>
+                      <th>출현 횟수</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(detail?.wavMappings ?? []).map((w) => (
+                      <tr key={w.code}>
+                        <td>
+                          <code>#WAV{w.code}</code>
+                        </td>
+                        <td>
+                          <code>{w.actionChar}</code>
+                        </td>
+                        <td>
+                          <span className="badge badge-ch">CH {w.channel}</span>
+                        </td>
+                        <td>{w.filename}</td>
+                        <td>{w.count.toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {activeTab === "export" && (
+              <>
+                <div className="settings-card">
+                  <div style={{ fontWeight: 600 }}>추출 옵션</div>
+                  <div className="check-grid">
+                    <label className="check-label">
+                      <input
+                        type="checkbox"
+                        checked={exportOptions.includeBms}
+                        onChange={(e) =>
+                          setExportOptions((o) => ({ ...o, includeBms: e.target.checked }))
+                        }
+                      />
+                      BMS 파일 (&lt;Name&gt;.bms)
+                    </label>
+                    <label className="check-label">
+                      <input
+                        type="checkbox"
+                        checked={exportOptions.includeRawScore}
+                        onChange={(e) =>
+                          setExportOptions((o) => ({
+                            ...o,
+                            includeRawScore: e.target.checked,
+                          }))
+                        }
+                      />
+                      원본 채보 (score.txt)
+                    </label>
+                    <label className="check-label">
+                      <input
+                        type="checkbox"
+                        checked={exportOptions.includeCover}
+                        onChange={(e) =>
+                          setExportOptions((o) => ({
+                            ...o,
+                            includeCover: e.target.checked,
+                          }))
+                        }
+                      />
+                      커버 썸네일 (cover.png)
+                    </label>
+                  </div>
+
+                  <div className="search-row">
+                    <input
+                      className="text-input"
+                      value={exportOutDir}
+                      onChange={(e) => setExportOutDir(e.target.value)}
+                      placeholder="출력 상위 폴더 경로 (비워두면 추출 시 선택)"
+                    />
+                    <button className="btn" onClick={handlePickExportFolder}>
+                      <FolderOpen size={14} /> 폴더 선택
+                    </button>
+                    {exportOutDir && (
+                      <button
+                        className="btn"
+                        onClick={() => handleOpenFolder(exportOutDir)}
+                      >
+                        열기
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-primary"
+                      disabled={exporting || checkedIds.size === 0}
+                      onClick={() => runExport(Array.from(checkedIds))}
+                    >
+                      {exporting ? (
+                        <Loader2 size={14} className="spin" />
+                      ) : (
+                        <Package size={14} />
+                      )}
+                      선택 항목 추출 ({checkedIds.size})
+                    </button>
+                  </div>
+                </div>
+
+                {exportResult && (
+                  <div className="settings-card">
+                    <div className="diff-bar">
+                      <strong>
+                        최근 추출 결과: 성공 {exportResult.succeeded} / 실패{" "}
+                        {exportResult.failed} ({exportResult.durationMs}ms)
+                      </strong>
+                    </div>
+                    <table className="wav-table">
+                      <thead>
+                        <tr>
+                          <th>채보명</th>
+                          <th>상태</th>
+                          <th>생성 파일</th>
+                          <th>경로</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {exportResult.results.map((r) => (
+                          <tr key={r.id}>
+                            <td>{r.name}</td>
+                            <td>
+                              <span
+                                className={`badge ${r.ok ? "badge-cover" : "badge-nocover"}`}
+                                style={
+                                  !r.ok
+                                    ? { background: "var(--red-bg)", color: "var(--red)" }
+                                    : undefined
+                                }
+                              >
+                                {r.ok ? "성공" : "실패"}
+                              </span>
+                            </td>
+                            <td>
+                              {r.ok
+                                ? r.filesWritten.join(", ")
+                                : r.error ?? "알 수 없는 오류"}
+                            </td>
+                            <td>
+                              {r.ok && (
+                                <button
+                                  className="btn"
+                                  style={{ padding: "3px 7px", fontSize: 11 }}
+                                  onClick={() => handleOpenFolder(r.outDir)}
+                                >
+                                  폴더 열기
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      </main>
+
+      <footer className="statusbar">
+        <span>{status}</span>
+        <span>
+          {scanData
+            ? `총 ${scanData.totalCharts}개 채보 · 커버 ${scanData.withCoverCount}개 · 스캔 ${scanData.durationMs}ms`
+            : "대기 중"}
+        </span>
+      </footer>
+    </div>
+  );
+}
