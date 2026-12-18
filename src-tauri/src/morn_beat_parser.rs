@@ -9,6 +9,19 @@ fn bpm_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?i)bpm\s*[:=]?\s*(\d+(?:\.\d+)?)").expect("valid bpm regex"))
 }
 
+/// `bpm 150`처럼 BPM만 적힌 줄
+fn bpm_line_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^bpm\s*[:=]?\s*\d+(?:\.\d+)?\s*$").expect("valid bpm line regex")
+    })
+}
+
+/// 메타데이터 줄(`bpm 150`, `BPM: 145`, `title=...` 등) 판별. 악보 줄에는 `:`·`=`가 나오지 않는다.
+fn is_metadata_line(line: &str) -> bool {
+    line.contains(':') || line.contains('=') || bpm_line_regex().is_match(line)
+}
+
 fn strip_comment(line: &str) -> &str {
     match line.find("//") {
         Some(idx) => &line[..idx],
@@ -112,7 +125,7 @@ pub fn parse_chart(_id: &str, name: &str, raw_text: &str, default_bpm: f64) -> P
 
     for raw_line in raw_text.split('\n') {
         let line = strip_comment(raw_line).trim();
-        if line.is_empty() {
+        if line.is_empty() || is_metadata_line(line) {
             continue;
         }
         let tokens = tokenize_measure(line);
@@ -143,5 +156,22 @@ pub fn parse_chart(_id: &str, name: &str, raw_text: &str, default_bpm: f64) -> P
         initial_bpm: bpm,
         measure_count: measure,
         notes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_lines_are_not_parsed_as_measures() {
+        let raw = "bpm 150\nBPM: 151\ntitle=Song\n00001000\n0000[1f]000\n";
+        let chart = parse_chart("s", "s", raw, 120.0);
+        assert!((chart.initial_bpm - 150.0).abs() < 1e-9);
+        assert_eq!(chart.measure_count, 2);
+        assert_eq!(chart.notes.len(), 3);
+        assert_eq!(chart.notes[0].measure, 0);
+        assert!(is_metadata_line("bpm150"));
+        assert!(!is_metadata_line("0000b000"));
     }
 }

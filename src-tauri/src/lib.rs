@@ -142,6 +142,7 @@ async fn load_chart_detail(
             bms_text: built.bms_text,
             raw_score_text: entry.raw_score_text,
             wav_mappings: built.wav_mappings,
+            bms_warnings: built.warnings,
             load_ms: started.elapsed().as_millis(),
         })
     })
