@@ -48,6 +48,7 @@ export default function App() {
   });
   const [exportOutDir, setExportOutDir] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [savingFile, setSavingFile] = useState(false);
   const [exportResult, setExportResult] = useState<ExportBatchResult | null>(null);
 
   const [status, setStatus] = useState("초기화 중...");
@@ -179,17 +180,21 @@ export default function App() {
   }
 
   async function saveSingleText(defaultFileName: string, ext: string, content: string) {
-    const path = await save({
-      title: `${defaultFileName} 저장`,
-      defaultPath: defaultFileName,
-      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
-    });
-    if (!path) return;
+    if (savingFile) return;
+    setSavingFile(true);
     try {
+      const path = await save({
+        title: `${defaultFileName} 저장`,
+        defaultPath: defaultFileName,
+        filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+      });
+      if (!path) return;
       const bytes = await invoke<number>("save_text_file", { path, content });
       setStatus(`저장 완료: ${path} (${bytes.toLocaleString()} bytes)`);
     } catch (e) {
       setStatus(`저장 실패: ${String(e)}`);
+    } finally {
+      setSavingFile(false);
     }
   }
 
@@ -485,7 +490,7 @@ export default function App() {
                     </button>
                     <button
                       className="btn btn-sky"
-                      disabled={!detail}
+                      disabled={!detail || exporting || savingFile}
                       onClick={() =>
                         detail &&
                         saveSingleText(`${detail.name}.bms`, "bms", detail.bmsText)
@@ -495,6 +500,9 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+                {detail && detail.bmsWarnings.length > 0 && (
+                  <div className="notice-box">{detail.bmsWarnings.join("\n")}</div>
+                )}
                 <pre className="bms-viewer">
                   {detail?.bmsText ?? "좌측 목록에서 채보를 선택하면 BMS가 표시됩니다."}
                 </pre>
@@ -517,7 +525,7 @@ export default function App() {
                     </button>
                     <button
                       className="btn btn-sky"
-                      disabled={!detail}
+                      disabled={!detail || exporting || savingFile}
                       onClick={() =>
                         detail &&
                         saveSingleText(`${detail.name}.txt`, "txt", detail.rawScoreText)
@@ -677,7 +685,8 @@ export default function App() {
                             </td>
                             <td>
                               {r.ok
-                                ? r.filesWritten.join(", ")
+                                ? r.filesWritten.join(", ") +
+                                  (r.warnings.length > 0 ? ` (경고: ${r.warnings.join("; ")})` : "")
                                 : r.error ?? "알 수 없는 오류"}
                             </td>
                             <td>

@@ -42,6 +42,8 @@ export interface ChartDetailResponse {
   bmsText: string;
   rawScoreText: string;
   wavMappings: WavMappingItem[];
+  /** BMS 변환 중 생긴 경고 (겹친 노트 병합, WAV 테이블 초과) */
+  bmsWarnings: string[];
   loadMs: number;
 }
 
@@ -57,6 +59,8 @@ export interface ChartExportResult {
   ok: boolean;
   outDir: string;
   filesWritten: string[];
+  /** 저장은 됐지만 확인이 필요한 항목 (BMS 변환 경고 등) */
+  warnings: string[];
   error: string | null;
 }
 

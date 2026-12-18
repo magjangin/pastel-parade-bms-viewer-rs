@@ -82,6 +82,8 @@ pub struct ChartDetailResponse {
     pub bms_text: String,
     pub raw_score_text: String,
     pub wav_mappings: Vec<WavMappingItem>,
+    /// BMS 출력 경고 (충돌 병합 · WAV 테이블 초과)
+    pub bms_warnings: Vec<String>,
     pub load_ms: u128,
 }
 
@@ -101,6 +103,8 @@ pub struct ChartExportResult {
     pub ok: bool,
     pub out_dir: String,
     pub files_written: Vec<String>,
+    /// 저장은 됐지만 확인이 필요한 항목 (BMS 변환 경고 등)
+    pub warnings: Vec<String>,
     pub error: Option<String>,
 }
 
