@@ -535,22 +535,58 @@ fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// 파일·폴더 이름을 Windows/macOS/Linux 모두에서 안전하게 만든다.
+/// - 금지 문자(`<>:"/\|?*`)와 제어 문자 → `_`
+/// - 120자 제한 후 끝의 공백·마침표 제거, 비면 기본 이름
+/// - 예약 장치 이름(CON, PRN, AUX, NUL, COM1-9, LPT1-9; 대소문자·확장자 무관)은 이름 뒤에 `_`
 fn sanitize_filename(name: &str) -> String {
-    let sanitized: String = name
+    let invalid = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+    let mut s: String = name
         .chars()
         .map(|c| {
-            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            if invalid.contains(&c) || c.is_control() {
                 '_'
             } else {
                 c
             }
         })
         .collect();
-    let trimmed = sanitized.trim().trim_end_matches('.');
-    if trimmed.is_empty() {
-        "chart".to_string()
-    } else {
-        trimmed.to_string()
+    if s.chars().count() > 120 {
+        s = s.chars().take(120).collect();
+    }
+    s = s
+        .trim()
+        .trim_end_matches(|c: char| c == '.' || c == ' ')
+        .to_string();
+    if s.is_empty() {
+        s = "chart".to_string();
+    }
+    if is_reserved_device_name(&s) {
+        let stem_end = s.find('.').unwrap_or(s.len());
+        s.insert(stem_end, '_');
+    }
+    s
+}
+
+/// Windows 예약 장치 이름인지 (`con`, `Com7.bms`, `LPT9.txt` 등)
+fn is_reserved_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    match (stem.get(..3), stem.get(3..)) {
+        (Some("COM" | "LPT"), Some(n)) => {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        }
+        _ => false,
     }
 }
 
@@ -560,9 +596,28 @@ pub fn export_batch(
     options: &ExportOptions,
 ) -> ExportBatchResult {
     let started = Instant::now();
+
+    // 채보 폴더 이름을 한 번의 추출 안에서 대소문자 무시로 중복 제거한다
+    // (다른 파일에 같은 이름의 채보가 있으면 덮어쓰지 않도록).
+    let mut used = HashSet::new();
+    let safe_names: Vec<String> = entries
+        .iter()
+        .map(|entry| {
+            let base = sanitize_filename(&entry.name);
+            let mut cand = base.clone();
+            let mut n = 2;
+            while !used.insert(cand.to_ascii_lowercase()) {
+                cand = format!("{base} ({n})");
+                n += 1;
+            }
+            cand
+        })
+        .collect();
+
     let results: Vec<ChartExportResult> = entries
         .par_iter()
-        .map(|entry| export_one(entry, output_dir, options))
+        .zip(safe_names.into_par_iter())
+        .map(|(entry, safe_name)| export_one(entry, output_dir, options, safe_name))
         .collect();
 
     let succeeded = results.iter().filter(|r| r.ok).count();
@@ -581,8 +636,8 @@ fn export_one(
     entry: &StageChartEntry,
     output_dir: &Path,
     options: &ExportOptions,
+    safe_name: String,
 ) -> ChartExportResult {
-    let safe_name = sanitize_filename(&entry.name);
     let out_dir = output_dir.join(&safe_name);
     let out_dir_str = out_dir.to_string_lossy().to_string();
 
@@ -593,11 +648,13 @@ fn export_one(
             ok: false,
             out_dir: out_dir_str,
             files_written: Vec::new(),
+            warnings: Vec::new(),
             error: Some(format!("폴더 생성 실패: {e}")),
         };
     }
 
     let mut files_written = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
 
     if options.include_bms {
         let parsed = morn_beat_parser::parse_chart(
@@ -607,6 +664,7 @@ fn export_one(
             entry.bpm,
         );
         let built = bms_exporter::to_bms(&parsed);
+        warnings.extend(built.warnings);
         let bms_name = format!("{safe_name}.bms");
         if let Err(e) = fs::write(out_dir.join(&bms_name), built.bms_text.as_bytes()) {
             return ChartExportResult {
@@ -615,6 +673,7 @@ fn export_one(
                 ok: false,
                 out_dir: out_dir_str,
                 files_written,
+                warnings,
                 error: Some(format!("BMS 저장 실패: {e}")),
             };
         }
@@ -629,6 +688,7 @@ fn export_one(
                 ok: false,
                 out_dir: out_dir_str,
                 files_written,
+                warnings,
                 error: Some(format!("score.txt 저장 실패: {e}")),
             };
         }
@@ -637,8 +697,9 @@ fn export_one(
 
     if options.include_cover {
         if let Some((_, _, png)) = load_cover_png(entry) {
-            if fs::write(out_dir.join("cover.png"), &png).is_ok() {
-                files_written.push("cover.png".to_string());
+            match fs::write(out_dir.join("cover.png"), &png) {
+                Ok(()) => files_written.push("cover.png".to_string()),
+                Err(e) => warnings.push(format!("cover.png 저장 실패: {e}")),
             }
         }
     }
@@ -649,6 +710,30 @@ fn export_one(
         ok: true,
         out_dir: out_dir_str,
         files_written,
+        warnings,
         error: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_handles_reserved_device_names_case_insensitively() {
+        for n in [
+            "CON", "prn", "Aux", "nul", "COM1", "com5", "Com9", "LPT1", "lpt3", "LPT9",
+        ] {
+            let s = sanitize_filename(n);
+            assert_ne!(s.to_ascii_uppercase(), n.to_ascii_uppercase(), "{n}");
+            assert!(!is_reserved_device_name(&s), "{n} -> {s}");
+        }
+        assert_eq!(sanitize_filename("com7.bms"), "com7_.bms");
+        assert_eq!(sanitize_filename("COM10"), "COM10");
+        assert_eq!(sanitize_filename("CONSOLE"), "CONSOLE");
+        assert_eq!(sanitize_filename("a:b?c*"), "a_b_c_");
+        assert_eq!(sanitize_filename("  trailing. . "), "trailing");
+        assert_eq!(sanitize_filename("..."), "chart");
+        assert_eq!(sanitize_filename(&"가".repeat(200)).chars().count(), 120);
     }
 }

@@ -14,6 +14,7 @@
   - 채널 매핑: `1~4, v` → `11` (기본/좌측), `5~9` → `14` (보조/우측), `i, e, b, f` → `18` (연출/종료), 기타 → `12`
 - **BMS 역변환 (`src-tauri/src/bms_exporter.rs`):**
   - `#BMSEDITER_PROFILE pastel_parade`, 192틱 GCD 압축, 원본 액션 문자를 `#WAVxx action_<ch>.wav`로 보존
+  - 겹치거나 반올림되는 마디 줄은 384/768로 세분화해 덮어쓰지 않음, 메타데이터 줄(`bpm 150`, `key: value`)은 마디로 읽지 않음, 음원 기준점이 없어 `#BMSEDITER_OFFSET`은 쓰지 않음 (README "BMS 출력 규칙" 참고)
 - **커버 썸네일 디코딩 (`src-tauri/src/scanner.rs`, `src-tauri/src/unity_bundle.rs`):**
   - `sharedassets*.assets`(+ `.resS`)에서 `Thumbnail_<Stage>` (`1600×900`, `DXT5Crunched`) 인덱싱 (`X`/`Y`/`Z` 접미사 제거 폴백 포함)
   - Unity 6 TypeTree 미포함 `Texture2D` 직접 바이너리 리더 + `texture2ddecoder::decode_unity_crunch` + 상하 반전 PNG 인코딩
