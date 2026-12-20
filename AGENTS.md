@@ -3,7 +3,7 @@
 **Pastel☆Parade (Steam App ID `2685840`)** 전용 독립 BMS 뷰어 & 추출기의 **Tauri v2 + Rust + React** 완전 이식판.
 
 ## 1. 대상 게임 및 스캔 구조
-- **기본 게임 경로:** `H:\steam\steamapps\common\PastelParade`
+- **기본 게임 경로:** `H:\steam\steamapps\common\PastelParade` (Steam Build `23822152`, LastUpdated `2026-06-22`, `AutoUpdateBehavior=0` 미고정)
 - **런타임 엔진:** Unity 6 (TypeTree 미포함 `.assets` + Addressables UnityFS `.bundle`)
 - **스캔 대상 (`rayon` 병렬 스캔):**
   - `PastelParade_Data\*.assets` (`sharedassets*.assets`, `resources.assets` 등) — 파일당 **1회 읽기/파싱**으로 `Thumbnail_*` 커버와 채보를 동시 수집
