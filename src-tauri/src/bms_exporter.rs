@@ -5,9 +5,27 @@ use crate::models::{ParsedChart, WavMappingItem};
 use crate::morn_beat_parser::map_char_to_channel;
 
 fn format_bpm(bpm: f64) -> String {
-    let s = format!("{bpm:.3}");
+    let safe = if bpm.is_finite() && bpm > 0.0 {
+        bpm
+    } else {
+        120.0
+    };
+    let s = format!("{safe:.3}");
     let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-    trimmed.to_string()
+    if trimmed.is_empty() || trimmed == "0" || trimmed == "-" {
+        "120".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sanitize_bms_header(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -59,7 +77,7 @@ impl EventGrid {
     fn locate(beat: f64) -> (i32, f64, i64) {
         let b = if beat.is_finite() { beat.max(0.0) } else { 0.0 };
         let abs_tick = (b * BASE_TICKS as f64).round() as i64;
-        let measure = abs_tick.div_euclid(BASE_TICKS) as i32;
+        let measure = abs_tick.div_euclid(BASE_TICKS).clamp(0, i32::MAX as i64) as i32;
         let pos = (b - measure as f64).clamp(0.0, 1.0);
         (measure, pos, abs_tick)
     }
@@ -205,18 +223,21 @@ pub struct BmsBuildOutput {
 /// 악보에는 음원 시각 기준점이 없으므로 `#BMSEDITER_OFFSET`은 쓰지 않는다 (마디 0 = 음원 0초로 간주).
 pub fn to_bms(chart: &ParsedChart) -> BmsBuildOutput {
     let mut out = String::with_capacity(4096);
-    writeln!(out, "*---------------------- HEADER FIELD").unwrap();
-    writeln!(out, "#PLAYER 1").unwrap();
-    writeln!(out, "#TITLE {}", chart.name).unwrap();
-    writeln!(out, "#SUBTITLE PastelParade").unwrap();
-    writeln!(out, "#BPM {}", format_bpm(chart.initial_bpm)).unwrap();
-    writeln!(out, "#BMSEDITER_PROFILE pastel_parade").unwrap();
+    let _ = writeln!(out, "*---------------------- HEADER FIELD");
+    let _ = writeln!(out, "#PLAYER 1");
+    let _ = writeln!(out, "#TITLE {}", sanitize_bms_header(&chart.name));
+    let _ = writeln!(out, "#SUBTITLE PastelParade");
+    let _ = writeln!(out, "#BPM {}", format_bpm(chart.initial_bpm));
+    let _ = writeln!(out, "#BMSEDITER_PROFILE pastel_parade");
 
     // 사용된 문자별 빈도 및 #WAV01.. 할당
     let mut char_counts: HashMap<char, usize> = HashMap::new();
     let mut distinct_chars = BTreeSet::new();
     let mut channel_counts: BTreeMap<String, usize> = BTreeMap::new();
     for n in &chart.notes {
+        if n.action_char.is_control() {
+            continue;
+        }
         *char_counts.entry(n.action_char).or_insert(0) += 1;
         distinct_chars.insert(n.action_char);
         *channel_counts.entry(n.channel.to_string()).or_insert(0) += 1;
@@ -233,7 +254,7 @@ pub fn to_bms(chart: &ParsedChart) -> BmsBuildOutput {
         }
         let code = format!("{next_wav:02X}");
         let filename = format!("action_{ch}.wav");
-        writeln!(out, "#WAV{code} {filename}").unwrap();
+        let _ = writeln!(out, "#WAV{code} {filename}");
         wav_mappings.push(WavMappingItem {
             code: code.clone(),
             action_char: ch.to_string(),
@@ -245,12 +266,15 @@ pub fn to_bms(chart: &ParsedChart) -> BmsBuildOutput {
         next_wav += 1;
     }
 
-    writeln!(out).unwrap();
-    writeln!(out, "*---------------------- MAIN DATA FIELD").unwrap();
+    let _ = writeln!(out);
+    let _ = writeln!(out, "*---------------------- MAIN DATA FIELD");
 
     let mut grid = EventGrid::default();
     let mut dropped_notes = 0usize;
     for note in &chart.notes {
+        if note.action_char.is_control() {
+            continue;
+        }
         let Some(code) = char_to_wav.get(&note.action_char) else {
             dropped_notes += 1;
             continue;
@@ -317,5 +341,25 @@ mod tests {
         let line = out.trim_end();
         assert!(line.starts_with("#00011:010101"), "{line}");
         assert_eq!(line.len() - "#00011:".len(), 128 * 2, "{line}");
+    }
+
+    #[test]
+    fn sanitizes_title_and_guards_non_finite_bpm_and_huge_beat() {
+        let mut chart = parse_chart("s", "Title\r\n#BPM 999\x07", "00001000\n", 120.0);
+        chart.initial_bpm = f64::NAN;
+        let built = to_bms(&chart);
+        assert!(built.bms_text.contains("#TITLE Title  #BPM 999\n"));
+        assert!(!built.bms_text.lines().any(|l| l == "#BPM 999"));
+        assert!(built.bms_text.contains("#BPM 120\n"));
+
+        assert_eq!(format_bpm(0.0), "120");
+        assert_eq!(format_bpm(-0.0), "120");
+        assert_eq!(format_bpm(f64::INFINITY), "120");
+        assert_eq!(format_bpm(0.0001), "120");
+        assert_eq!(format_bpm(135.5), "135.5");
+
+        let (m, pos, _) = EventGrid::locate(1e20);
+        assert!(m >= 0);
+        assert!((0.0..=1.0).contains(&pos));
     }
 }

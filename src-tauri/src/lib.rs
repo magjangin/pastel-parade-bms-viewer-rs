@@ -81,7 +81,10 @@ async fn scan_library(
     let with_cover_count = summaries.iter().filter(|c| c.has_cover).count();
 
     {
-        let mut map = state.charts_by_id.lock().unwrap();
+        let mut map = state
+            .charts_by_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         map.clear();
         for e in entries {
             map.insert(e.id.clone(), e);
@@ -104,7 +107,10 @@ async fn load_chart_detail(
     id: String,
 ) -> Result<ChartDetailResponse, String> {
     let entry = {
-        let map = state.charts_by_id.lock().unwrap();
+        let map = state
+            .charts_by_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         map.get(&id)
             .cloned()
             .ok_or_else(|| format!("채보를 찾을 수 없습니다: {id}"))?
@@ -157,9 +163,22 @@ async fn export_charts(
     output_dir: String,
     options: ExportOptions,
 ) -> Result<ExportBatchResult, String> {
+    if output_dir.trim().is_empty() {
+        return Err("추출 출력 폴더 경로가 비어 있습니다.".into());
+    }
+    if !options.include_bms && !options.include_raw_score && !options.include_cover {
+        return Err("추출할 항목을 하나 이상 선택하세요.".into());
+    }
     let entries: Vec<StageChartEntry> = {
-        let map = state.charts_by_id.lock().unwrap();
-        ids.iter().filter_map(|id| map.get(id).cloned()).collect()
+        let map = state
+            .charts_by_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut seen = BTreeSet::new();
+        ids.iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .filter_map(|id| map.get(id).cloned())
+            .collect()
     };
     if entries.is_empty() {
         return Err("추출할 채보가 없습니다.".into());
@@ -175,6 +194,9 @@ async fn export_charts(
 
 #[tauri::command]
 fn save_text_file(path: String, content: String) -> Result<usize, String> {
+    if path.trim().is_empty() {
+        return Err("저장 경로가 비어 있습니다.".into());
+    }
     let bytes = content.as_bytes();
     fs::write(&path, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
     Ok(bytes.len())
@@ -183,8 +205,8 @@ fn save_text_file(path: String, content: String) -> Result<usize, String> {
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let p = Path::new(&path);
-    if !p.exists() {
-        return Err(format!("경로가 존재하지 않습니다: {path}"));
+    if !p.is_dir() {
+        return Err(format!("폴더가 존재하지 않습니다: {path}"));
     }
     Command::new("explorer")
         .arg(p)

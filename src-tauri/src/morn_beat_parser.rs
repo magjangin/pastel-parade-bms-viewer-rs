@@ -65,6 +65,7 @@ pub fn map_char_to_channel(ch: char) -> &'static str {
 
 /// Pastel☆Parade MornBeatScore 텍스트 여부 판별
 pub fn looks_like_morn_beat_score(_name: &str, text: &str) -> bool {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     if text.trim().is_empty() || text.len() < 16 {
         return false;
     }
@@ -109,11 +110,16 @@ pub fn looks_like_morn_beat_score(_name: &str, text: &str) -> bool {
 
 /// MornBeatScore 마디 텍스트 파싱
 pub fn parse_chart(_id: &str, name: &str, raw_text: &str, default_bpm: f64) -> ParsedChart {
-    let mut bpm = default_bpm;
+    let raw_text = raw_text.strip_prefix('\u{FEFF}').unwrap_or(raw_text);
+    let mut bpm = if default_bpm.is_finite() && default_bpm > 0.0 {
+        default_bpm
+    } else {
+        120.0
+    };
     if let Some(caps) = bpm_regex().captures(raw_text) {
         if let Some(m) = caps.get(1) {
             if let Ok(parsed_bpm) = m.as_str().parse::<f64>() {
-                if (30.0..=400.0).contains(&parsed_bpm) {
+                if parsed_bpm.is_finite() && (30.0..=400.0).contains(&parsed_bpm) {
                     bpm = parsed_bpm;
                 }
             }
@@ -136,7 +142,7 @@ pub fn parse_chart(_id: &str, name: &str, raw_text: &str, default_bpm: f64) -> P
         for (i, tok) in tokens.iter().enumerate() {
             let frac = (i as f64) / token_count;
             for ch in tok.chars() {
-                if matches!(ch, '0' | '-' | '.' | '_' | ' ' | ',' | '/') {
+                if ch.is_control() || matches!(ch, '0' | '-' | '.' | '_' | ' ' | ',' | '/') {
                     continue;
                 }
                 let channel = map_char_to_channel(ch);
@@ -173,5 +179,19 @@ mod tests {
         assert_eq!(chart.notes[0].measure, 0);
         assert!(is_metadata_line("bpm150"));
         assert!(!is_metadata_line("0000b000"));
+    }
+
+    #[test]
+    fn strips_utf8_bom_skips_control_chars_and_guards_default_bpm() {
+        let raw = "\u{FEFF}00001000\n00002000\n00003000\n00004000\n0000\x0b5000\n";
+        assert!(looks_like_morn_beat_score("Score_BOM", raw));
+        let chart = parse_chart("s", "s", raw, f64::NAN);
+        assert!((chart.initial_bpm - 120.0).abs() < 1e-9);
+        assert_eq!(chart.measure_count, 5);
+        assert_eq!(chart.notes.len(), 5);
+        assert!(chart.notes.iter().all(|n| !n.action_char.is_control()));
+
+        let chart_inf = parse_chart("s", "s", "00001000\n", f64::INFINITY);
+        assert!((chart_inf.initial_bpm - 120.0).abs() < 1e-9);
     }
 }

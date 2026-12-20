@@ -27,6 +27,7 @@ It is a port of `pastel-parade-bms-viewer` (built with C#/.NET 10 + Avalonia) to
 - **Metadata lines:** lines such as `bpm 150`, `BPM: 145` or `title=...` (containing `:`/`=`, or only a BPM) are not read as measures (the BPM value still goes to `#BPM`).
 - **Warnings and errors:** conversion warnings appear in the yellow box on the BMS tab and in the export results; errors such as failed saves appear in the status bar and the export results with the reason.
 - **File names:** forbidden characters (`<>:"/\|?*`) and control characters become `_`, names are cut to 120 characters and trailing spaces/dots are removed. `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9` and `LPT1`–`LPT9` (any case, with or without extension) get a `_`, and duplicate names within one export get a number.
+- **Encoding & safety:** leading UTF-8 BOMs are stripped, control characters/newlines in `#TITLE` and action characters are sanitized, and non-finite or non-positive BPM values fall back to `120`. If a matched cover fails to decode during export, a warning is shown.
 
 ## Known Limitations
 - There is no audio time anchor, so no offset is computed. Sync has not yet been verified against the actual game audio either.
@@ -59,7 +60,10 @@ The executable is created at `src-tauri\target\release\pastel-parade-bms-viewer-
 
 ## Tests
 ```powershell
+npx tsc --noEmit
+npm run build
 cd src-tauri
 cargo test --release -- --nocapture
+cargo clippy --all-targets
 ```
 If the game folder is not found, the tests against the real game folder are skipped.

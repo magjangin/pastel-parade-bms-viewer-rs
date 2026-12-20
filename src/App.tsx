@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -24,6 +24,14 @@ import type {
 } from "./types";
 
 type TabKey = "bms" | "raw" | "wav" | "export";
+
+function sanitizeDefaultFileName(name: string): string {
+  const cleaned = name
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+    .trim()
+    .replace(/[. ]+$/, "");
+  return cleaned || "chart";
+}
 
 export default function App() {
   const [gameRoot, setGameRoot] = useState("");
@@ -52,20 +60,31 @@ export default function App() {
   const [exportResult, setExportResult] = useState<ExportBatchResult | null>(null);
 
   const [status, setStatus] = useState("초기화 중...");
+  const scanReqIdRef = useRef(0);
+  const detailReqIdRef = useRef(0);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       try {
         const defPath = await invoke<string>("get_default_path");
+        if (cancelled) return;
         setGameRoot(defPath);
         await runScan(defPath);
       } catch (e) {
-        setStatus(`초기화 오류: ${String(e)}`);
+        if (!cancelled) {
+          setStatus(`초기화 오류: ${String(e)}`);
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function runScan(targetPath?: string) {
+    const reqId = ++scanReqIdRef.current;
+    detailReqIdRef.current += 1;
     const pathToUse = (targetPath ?? gameRoot).trim();
     setScanning(true);
     setStatus("게임 에셋 병렬 스캔 중...");
@@ -73,9 +92,13 @@ export default function App() {
       const res = await invoke<ScanResponse>("scan_library", {
         path: pathToUse || null,
       });
+      if (scanReqIdRef.current !== reqId) return;
       setScanData(res);
       setGameRoot(res.gameRoot);
       setCheckedIds(new Set());
+      setGroupFilter((prev) =>
+        prev === "ALL" || res.charts.some((c) => c.stageGroup === prev) ? prev : "ALL"
+      );
       setStatus(
         `${res.totalCharts}개 채보 스캔 완료 (커버 ${res.withCoverCount}개, ${res.durationMs}ms)`
       );
@@ -84,41 +107,55 @@ export default function App() {
       } else {
         setSelectedId(null);
         setDetail(null);
+        setLoadingDetail(false);
       }
     } catch (e) {
+      if (scanReqIdRef.current !== reqId) return;
       setStatus(`스캔 실패: ${String(e)}`);
     } finally {
-      setScanning(false);
+      if (scanReqIdRef.current === reqId) {
+        setScanning(false);
+      }
     }
   }
 
   async function handlePickGameFolder() {
-    const picked = await open({
-      directory: true,
-      multiple: false,
-      title: "PastelParade 설치 폴더 선택",
-      defaultPath: gameRoot || undefined,
-    });
-    if (typeof picked === "string" && picked) {
-      setGameRoot(picked);
-      await runScan(picked);
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "PastelParade 설치 폴더 선택",
+        defaultPath: gameRoot || undefined,
+      });
+      if (typeof picked === "string" && picked) {
+        setGameRoot(picked);
+        await runScan(picked);
+      }
+    } catch (e) {
+      setStatus(`폴더 선택 실패: ${String(e)}`);
     }
   }
 
   async function selectChart(id: string) {
+    const reqId = ++detailReqIdRef.current;
     setSelectedId(id);
     setLoadingDetail(true);
     setStatus(`${id} 로드 중...`);
     try {
       const res = await invoke<ChartDetailResponse>("load_chart_detail", { id });
+      if (detailReqIdRef.current !== reqId) return;
       setDetail(res);
       setStatus(
         `${res.name} 로드 완료 (마디 ${res.measureCount}, 노트 ${res.noteCount}, ${res.loadMs}ms)`
       );
     } catch (e) {
+      if (detailReqIdRef.current !== reqId) return;
+      setDetail(null);
       setStatus(`채보 로드 실패: ${String(e)}`);
     } finally {
-      setLoadingDetail(false);
+      if (detailReqIdRef.current === reqId) {
+        setLoadingDetail(false);
+      }
     }
   }
 
@@ -198,18 +235,32 @@ export default function App() {
     }
   }
 
+  const noExportOption =
+    !exportOptions.includeBms &&
+    !exportOptions.includeRawScore &&
+    !exportOptions.includeCover;
+
   async function runExport(ids: string[]) {
     if (ids.length === 0) return;
+    if (noExportOption) {
+      setStatus("추출할 항목을 하나 이상 선택하세요.");
+      return;
+    }
     let outDir = exportOutDir.trim();
     if (!outDir) {
-      const picked = await open({
-        directory: true,
-        multiple: false,
-        title: "추출할 상위 폴더 선택",
-      });
-      if (typeof picked !== "string" || !picked) return;
-      outDir = picked;
-      setExportOutDir(picked);
+      try {
+        const picked = await open({
+          directory: true,
+          multiple: false,
+          title: "추출할 상위 폴더 선택",
+        });
+        if (typeof picked !== "string" || !picked) return;
+        outDir = picked;
+        setExportOutDir(picked);
+      } catch (e) {
+        setStatus(`출력 폴더 선택 실패: ${String(e)}`);
+        return;
+      }
     }
 
     setExporting(true);
@@ -233,14 +284,18 @@ export default function App() {
   }
 
   async function handlePickExportFolder() {
-    const picked = await open({
-      directory: true,
-      multiple: false,
-      title: "추출 출력 폴더 선택",
-      defaultPath: exportOutDir || undefined,
-    });
-    if (typeof picked === "string" && picked) {
-      setExportOutDir(picked);
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "추출 출력 폴더 선택",
+        defaultPath: exportOutDir || undefined,
+      });
+      if (typeof picked === "string" && picked) {
+        setExportOutDir(picked);
+      }
+    } catch (e) {
+      setStatus(`출력 폴더 선택 실패: ${String(e)}`);
     }
   }
 
@@ -343,7 +398,7 @@ export default function App() {
               <button
                 className="btn btn-sky"
                 style={{ padding: "4px 9px", fontSize: "11px" }}
-                disabled={checkedIds.size === 0 || exporting}
+                disabled={checkedIds.size === 0 || exporting || noExportOption}
                 onClick={() => runExport(Array.from(checkedIds))}
               >
                 <Package size={13} /> 선택 추출 ({checkedIds.size})
@@ -436,7 +491,7 @@ export default function App() {
 
             <button
               className="btn btn-primary"
-              disabled={!detail || exporting}
+              disabled={!detail || exporting || noExportOption}
               onClick={() => detail && runExport([detail.id])}
             >
               <Package size={14} /> 패키지 추출
@@ -493,7 +548,11 @@ export default function App() {
                       disabled={!detail || exporting || savingFile}
                       onClick={() =>
                         detail &&
-                        saveSingleText(`${detail.name}.bms`, "bms", detail.bmsText)
+                        saveSingleText(
+                          `${sanitizeDefaultFileName(detail.name)}.bms`,
+                          "bms",
+                          detail.bmsText
+                        )
                       }
                     >
                       <Download size={13} /> .bms 저장
@@ -528,7 +587,11 @@ export default function App() {
                       disabled={!detail || exporting || savingFile}
                       onClick={() =>
                         detail &&
-                        saveSingleText(`${detail.name}.txt`, "txt", detail.rawScoreText)
+                        saveSingleText(
+                          `${sanitizeDefaultFileName(detail.name)}.txt`,
+                          "txt",
+                          detail.rawScoreText
+                        )
                       }
                     >
                       <FileCode2 size={13} /> .txt 저장
@@ -637,7 +700,7 @@ export default function App() {
                     )}
                     <button
                       className="btn btn-primary"
-                      disabled={exporting || checkedIds.size === 0}
+                      disabled={exporting || checkedIds.size === 0 || noExportOption}
                       onClick={() => runExport(Array.from(checkedIds))}
                     >
                       {exporting ? (
@@ -668,8 +731,8 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {exportResult.results.map((r) => (
-                          <tr key={r.id}>
+                        {exportResult.results.map((r, idx) => (
+                          <tr key={`${r.id}-${idx}`}>
                             <td>{r.name}</td>
                             <td>
                               <span
