@@ -149,7 +149,7 @@ impl<'a> BinReader<'a> {
         if self
             .pos
             .checked_add(n)
-            .map_or(true, |end| end > self.data.len())
+            .is_none_or(|end| end > self.data.len())
         {
             return Err(format!(
                 "바이너리 EOF: pos={} skip={} len={}",
@@ -166,7 +166,7 @@ impl<'a> BinReader<'a> {
         if self
             .pos
             .checked_add(n)
-            .map_or(true, |end| end > self.data.len())
+            .is_none_or(|end| end > self.data.len())
         {
             return Err(format!(
                 "바이너리 EOF: pos={} need={} len={}",
@@ -363,7 +363,11 @@ pub(crate) fn read_external_ress(
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(stream_path);
-    if file_name.is_empty() || file_name == "." || file_name == ".." {
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || file_name.contains(':')
+    {
         return None;
     }
     let parent = asset_path.parent()?;
@@ -438,10 +442,12 @@ impl UnityBundle {
         let info_at_end = (flags & 0x80) != 0;
 
         let (info_bytes_compressed, blocks_start) = if info_at_end {
-            if raw.len() < comp_info_size {
-                return Err("번들 블록 정보 영역이 잘렸습니다.".into());
-            }
-            (&raw[raw.len() - comp_info_size..], header_end)
+            let info_start = raw
+                .len()
+                .checked_sub(comp_info_size)
+                .filter(|&s| s >= header_end)
+                .ok_or_else(|| "번들 블록 정보 영역이 잘렸습니다.".to_string())?;
+            (&raw[info_start..], header_end)
         } else {
             let end = header_end
                 .checked_add(comp_info_size)
@@ -509,7 +515,7 @@ impl UnityBundle {
             if data.len() >= needed_end {
                 break;
             }
-            if cur.checked_add(c_sz).map_or(true, |end| end > raw.len()) {
+            if cur.checked_add(c_sz).is_none_or(|end| end > raw.len()) {
                 return Err("번들 데이터 블록이 잘렸습니다.".into());
             }
             let slice = &raw[cur..cur + c_sz];
@@ -1150,9 +1156,23 @@ mod lzma_block_tests {
         bundle.resize(64, 0);
         assert!(UnityBundle::from_bytes_inner(&bundle, true).is_err());
 
-        // read_external_ress rejects traversal paths
+        // UnityFS info_at_end overlapping header must be rejected
+        let mut overlap = Vec::new();
+        overlap.extend_from_slice(b"UnityFS\0");
+        overlap.extend_from_slice(&7u32.to_be_bytes());
+        overlap.extend_from_slice(b"5.x.x\0");
+        overlap.extend_from_slice(b"6000.0.0f1\0");
+        overlap.extend_from_slice(&64i64.to_be_bytes());
+        overlap.extend_from_slice(&60u32.to_be_bytes());
+        overlap.extend_from_slice(&60u32.to_be_bytes());
+        overlap.extend_from_slice(&0x80u32.to_be_bytes());
+        overlap.resize(64, 0);
+        assert!(UnityBundle::from_bytes_inner(&overlap, true).is_err());
+
+        // read_external_ress rejects traversal paths and ':' (ADS/drive prefix)
         assert!(read_external_ress(Path::new("C:/dummy/a.assets"), "../secret", 0, 4).is_none());
         assert!(read_external_ress(Path::new("C:/dummy/a.assets"), "..", 0, 4).is_none());
         assert!(read_external_ress(Path::new("C:/dummy/a.assets"), "a\0b", 0, 4).is_none());
+        assert!(read_external_ress(Path::new("C:/dummy/a.assets"), "a.resS:ads", 0, 4).is_none());
     }
 }

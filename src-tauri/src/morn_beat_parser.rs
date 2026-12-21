@@ -105,7 +105,7 @@ pub fn looks_like_morn_beat_score(_name: &str, text: &str) -> bool {
         }
     }
 
-    score_lines >= 4 && score_lines * 2 >= total_lines && zero_count >= 16
+    score_lines >= 4 && score_lines.saturating_mul(2) >= total_lines && zero_count >= 16
 }
 
 /// MornBeatScore 마디 텍스트 파싱

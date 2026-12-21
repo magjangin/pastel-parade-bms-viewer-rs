@@ -25,12 +25,25 @@ import type {
 
 type TabKey = "bms" | "raw" | "wav" | "export";
 
+const RESERVED_DEVICE_STEM_RE = /^(CON|PRN|AUX|NUL|(COM|LPT)[1-9¹²³])$/i;
+
 function sanitizeDefaultFileName(name: string): string {
-  const cleaned = name
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-    .trim()
-    .replace(/[. ]+$/, "");
-  return cleaned || "chart";
+  let cleaned = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
+  const chars = Array.from(cleaned);
+  if (chars.length > 120) {
+    cleaned = chars.slice(0, 120).join("");
+  }
+  cleaned = cleaned.trim().replace(/[. ]+$/, "");
+  if (!cleaned) {
+    return "chart";
+  }
+  const dotIdx = cleaned.indexOf(".");
+  const stem = (dotIdx >= 0 ? cleaned.slice(0, dotIdx) : cleaned).trimEnd();
+  if (RESERVED_DEVICE_STEM_RE.test(stem)) {
+    const insertAt = dotIdx >= 0 ? dotIdx : cleaned.length;
+    cleaned = `${cleaned.slice(0, insertAt)}_${cleaned.slice(insertAt)}`;
+  }
+  return cleaned;
 }
 
 export default function App() {
@@ -85,6 +98,7 @@ export default function App() {
   async function runScan(targetPath?: string) {
     const reqId = ++scanReqIdRef.current;
     detailReqIdRef.current += 1;
+    setLoadingDetail(false);
     const pathToUse = (targetPath ?? gameRoot).trim();
     setScanning(true);
     setStatus("게임 에셋 병렬 스캔 중...");
@@ -241,7 +255,7 @@ export default function App() {
     !exportOptions.includeCover;
 
   async function runExport(ids: string[]) {
-    if (ids.length === 0) return;
+    if (exporting || ids.length === 0) return;
     if (noExportOption) {
       setStatus("추출할 항목을 하나 이상 선택하세요.");
       return;

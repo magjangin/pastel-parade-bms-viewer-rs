@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use base64::Engine;
@@ -19,6 +20,9 @@ use crate::unity_bundle::{
 const MAX_TEXTURE_DIM: usize = 16384;
 
 pub const DEFAULT_GAME_PATH: &str = r"H:\steam\steamapps\common\PastelParade";
+
+type RawScoreTuple = (String, String, String);
+type AssetScanResult = (Vec<(String, CoverRef)>, Vec<RawScoreTuple>);
 
 #[derive(Debug, Clone)]
 struct CoverRef {
@@ -97,14 +101,14 @@ pub fn scan_charts(game_root: &Path) -> Result<Vec<StageChartEntry>, String> {
     });
 
     // 1. .assets 파일은 1회만 읽고 파싱해 Thumbnail_* 커버와 MornBeatScore 채보를 동시에 수집한다.
-    let per_asset_results: Vec<(Vec<(String, CoverRef)>, Vec<(String, String, String)>)> =
+    let per_asset_results: Vec<AssetScanResult> =
         asset_files
             .par_iter()
             .map(|af| scan_asset_file(af))
             .collect();
 
     let mut cover_index: HashMap<String, CoverRef> = HashMap::new();
-    let mut all_scores: Vec<(String, String, String)> = Vec::new();
+    let mut all_scores: Vec<RawScoreTuple> = Vec::new();
     for (covers, scores) in per_asset_results {
         for (key_lower, cref) in covers {
             cover_index.entry(key_lower).or_insert(cref);
@@ -197,9 +201,7 @@ fn make_unique_chart_id(asset_name: &str, file_name: &str, used_ids: &mut HashSe
     }
 }
 
-fn scan_asset_file(
-    asset_file_path: &Path,
-) -> (Vec<(String, CoverRef)>, Vec<(String, String, String)>) {
+fn scan_asset_file(asset_file_path: &Path) -> AssetScanResult {
     let bytes = match fs::read(asset_file_path) {
         Ok(b) => b,
         Err(e) => {
@@ -380,7 +382,15 @@ pub fn load_cover_png(entry: &StageChartEntry) -> Option<(u32, u32, Vec<u8>)> {
     }
 
     let bytes = fs::read(asset_path).ok()?;
-    let sf = SerializedFile::parse(&bytes).ok()?;
+    load_cover_png_from_bytes(asset_path, path_id, &bytes)
+}
+
+fn load_cover_png_from_bytes(
+    asset_path: &Path,
+    path_id: i64,
+    bytes: &[u8],
+) -> Option<(u32, u32, Vec<u8>)> {
+    let sf = SerializedFile::parse(bytes).ok()?;
     let obj = sf.find_object(path_id)?;
 
     // 1. TypeTree 존재 시 표준 경로
@@ -491,7 +501,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             }
             let cap = count.checked_mul(4)?;
             let mut out = alloc_u8_with_capacity(cap)?;
-            for c in data[..need].chunks_exact(3) {
+            for c in data[..need].as_chunks::<3>().0 {
                 out.extend_from_slice(&[c[0], c[1], c[2], 255]);
             }
             Some(out)
@@ -513,7 +523,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
                 return None;
             }
             let mut out = alloc_u8_with_capacity(need)?;
-            for c in data[..need].chunks_exact(4) {
+            for c in data[..need].as_chunks::<4>().0 {
                 out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
             }
             Some(out)
@@ -525,7 +535,7 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
                 return None;
             }
             let mut out = alloc_u8_with_capacity(need)?;
-            for c in data[..need].chunks_exact(4) {
+            for c in data[..need].as_chunks::<4>().0 {
                 out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
             }
             Some(out)
@@ -634,7 +644,7 @@ fn sanitize_filename(name: &str) -> String {
     }
     s = s
         .trim()
-        .trim_end_matches(|c: char| c == '.' || c == ' ')
+        .trim_end_matches(['.', ' '])
         .to_string();
     if s.is_empty() {
         s = "chart".to_string();
@@ -692,10 +702,34 @@ pub fn export_batch(
         })
         .collect();
 
+    // 일괄 추출 시 동일 .assets 파일(예: 32MB sharedassets0.assets)을 반복 읽지 않도록 1회만 적재한다.
+    let asset_cache: HashMap<String, Arc<Vec<u8>>> = if options.include_cover {
+        let mut unique_files: HashSet<String> = HashSet::new();
+        for entry in entries {
+            if entry.cover_path_id.is_some() {
+                if let Some(ref f) = entry.cover_asset_file {
+                    unique_files.insert(f.clone());
+                }
+            }
+        }
+        unique_files
+            .into_par_iter()
+            .filter_map(|path_str| {
+                let p = Path::new(&path_str);
+                if !p.is_file() {
+                    return None;
+                }
+                fs::read(p).ok().map(|b| (path_str, Arc::new(b)))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
     let results: Vec<ChartExportResult> = entries
         .par_iter()
         .zip(safe_names.into_par_iter())
-        .map(|(entry, safe_name)| export_one(entry, output_dir, options, safe_name))
+        .map(|(entry, safe_name)| export_one(entry, output_dir, options, safe_name, &asset_cache))
         .collect();
 
     let succeeded = results.iter().filter(|r| r.ok).count();
@@ -715,6 +749,7 @@ fn export_one(
     output_dir: &Path,
     options: &ExportOptions,
     safe_name: String,
+    asset_cache: &HashMap<String, Arc<Vec<u8>>>,
 ) -> ChartExportResult {
     let out_dir = output_dir.join(&safe_name);
     let out_dir_str = out_dir.to_string_lossy().to_string();
@@ -774,7 +809,13 @@ fn export_one(
     }
 
     if options.include_cover && entry.cover_path_id.is_some() {
-        match load_cover_png(entry) {
+        let decoded = match (entry.cover_asset_file.as_deref(), entry.cover_path_id) {
+            (Some(file_str), Some(path_id)) => asset_cache
+                .get(file_str)
+                .and_then(|bytes| load_cover_png_from_bytes(Path::new(file_str), path_id, bytes)),
+            _ => None,
+        };
+        match decoded {
             Some((_, _, png)) => match fs::write(out_dir.join("cover.png"), &png) {
                 Ok(()) => files_written.push("cover.png".to_string()),
                 Err(e) => warnings.push(format!("cover.png 저장 실패: {e}")),
