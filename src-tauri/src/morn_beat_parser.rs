@@ -63,8 +63,13 @@ pub fn map_char_to_channel(ch: char) -> &'static str {
     }
 }
 
+fn is_score_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || matches!(c, '-' | '[' | ']' | '_' | '.' | ' ' | '\t' | '|' | ',' | '/')
+}
+
 /// Pastel☆Parade MornBeatScore 텍스트 여부 판별
-pub fn looks_like_morn_beat_score(_name: &str, text: &str) -> bool {
+pub fn looks_like_morn_beat_score(name: &str, text: &str) -> bool {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     if text.trim().is_empty() || text.len() < 16 {
         return false;
@@ -81,6 +86,23 @@ pub fn looks_like_morn_beat_score(_name: &str, text: &str) -> bool {
         return false;
     }
 
+    // 게임 채보의 이름은 모두 Score_/_Score_로 시작한다. 마디 한 줄이 "0"이나 "[46]"처럼 짧거나
+    // 48칸처럼 길 수도 있으므로, 이름이 맞으면 줄 모양은 표기 문자만 확인한다.
+    let named = name
+        .trim_start_matches('_')
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("Score_"));
+    if named {
+        let mut lines = text
+            .split('\n')
+            .map(|l| strip_comment(l).trim())
+            .filter(|l| !l.is_empty() && !is_metadata_line(l))
+            .peekable();
+        return lines.peek().is_some()
+            // 제어 문자는 parse_chart가 건너뛴다
+            && lines.all(|l| l.chars().all(|c| c.is_control() || is_score_char(c)));
+    }
+
     let mut score_lines = 0usize;
     let mut total_lines = 0usize;
     let mut zero_count = 0usize;
@@ -93,9 +115,7 @@ pub fn looks_like_morn_beat_score(_name: &str, text: &str) -> bool {
         total_lines += 1;
         let char_len = line.chars().count();
         if (4..=80).contains(&char_len)
-            && line.chars().all(|c| {
-                c.is_alphanumeric() || matches!(c, '-' | '[' | ']' | '_' | '.' | ' ' | ',' | '/')
-            })
+            && line.chars().all(is_score_char)
         {
             let z = line.chars().filter(|&c| c == '0' || c == '-').count();
             if z >= 2 {
@@ -168,6 +188,19 @@ pub fn parse_chart(_id: &str, name: &str, raw_text: &str, default_bpm: f64) -> P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_scores_with_short_or_long_measures_are_accepted() {
+        // Score_4-2, Score_1-4, Score_Parade, _Score_2-4Y의 줄 모양
+        assert!(looks_like_morn_beat_score("Score_4-2", "0\n0\n0\n506\n003\n040\n0\n506\n"));
+        assert!(looks_like_morn_beat_score("Score_1-4", "[46K][4][56]0[46][4][56]0\n[Y47][5][Y5][5]\n"));
+        assert!(looks_like_morn_beat_score("Score_Parade", "0\n[PC]\n0\nC\n0\nC\n0\nC\n0\n[PC]\n"));
+        let long = "100000 200000  300000 400000    000000 000000  100000 200000";
+        assert!(looks_like_morn_beat_score("_Score_2-4Y", &format!("{long}    {long}\n")));
+        // 이름이 다르면 예전처럼 줄 모양까지 본다
+        assert!(!looks_like_morn_beat_score("StageNames", "0\n0\n0\n506\n003\n040\n0\n506\n"));
+        assert!(!looks_like_morn_beat_score("Score_Table", "title: 점수표\n합계 = 100점!\n(비고)\n"));
+    }
 
     #[test]
     fn metadata_lines_are_not_parsed_as_measures() {

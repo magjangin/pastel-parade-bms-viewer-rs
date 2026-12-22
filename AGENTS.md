@@ -35,7 +35,7 @@
 - **Tauri 식별자:** `com.hwayoungwang.pastel-parade-bms-viewer-rs` / Product Name: `Pastel Parade BMS Viewer RS`
 
 ## 3. 실측 검증 결과 (`H:\steam\steamapps\common\PastelParade`)
-- **스캔 결과:** 51개 공식 채보 발견 (커버 매칭 25개), 단일 패스 `.assets` 병렬 인덱싱 **66~148 ms** (웜 캐시 기준; 이전 이중 스캔 604 ms)
+- **스캔 결과:** 75개 공식 채보 발견 (커버 매칭 38개), 단일 패스 `.assets` 병렬 인덱싱 **66~148 ms** (웜 캐시 기준; 이전 이중 스캔 604 ms)
 - **샘플 BMS (`_Score_2-2Y`):** 81,402 bytes (마디 109, 노트 465, WAV 12 — 충돌 보존 768 세분화 포함)
 - **샘플 커버 (`_Score_2-2Y` → `Thumbnail_2-2Y`):** `1600×900` `DXT5Crunched` → PNG 386,621 bytes 디코딩 성공 (최장 키 결정론적 매칭으로 `Thumbnail_2-2Y` 정확 매칭)
 
@@ -54,3 +54,6 @@ cd "H:\source\repos\pastel-parade-bms-viewer-rs"
 npx tauri build --no-bundle
 ```
 - **Release 단일 실행 파일:** `H:\source\repos\pastel-parade-bms-viewer-rs\src-tauri\target\release\pastel-parade-bms-viewer-rs.exe`
+
+- **마디 첫머리의 동시 노트(2026-12-22):** 마디 첫 칸에는 앞(-1) 칸이 없어 세 개가 겹치면 하나를 잃었다(튜토리얼 4개 채보, 17개). 단노트는 `0, +1, -1, +2, -2, +3, -3, +4` 순으로 빈 칸을 찾는다(한 순간에 같은 채널로 최대 5개까지 겹침).
+- **채보 판별(2026-12-22):** 이름이 `Score_`/`_Score_`로 시작하면 표기 문자만 확인한다. **실패했던 방법:** "한 줄 4~80자에 `0`이 두 개 이상"이라는 줄 모양 규칙은 마디가 `0`, `506`, `[46]`처럼 짧거나 48칸으로 긴 본편 채보 24개(`Score_1-4`, `Score_4-2`, `Score_4-5`, `Score_Parade` 등)를 경고 없이 빠뜨렸다. `_`는 빈 칸이다.

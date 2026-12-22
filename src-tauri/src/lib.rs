@@ -321,8 +321,8 @@ mod tests {
             elapsed_ms
         );
         assert!(
-            charts.len() >= 50,
-            "예상 채보 수(51개)보다 적습니다: {}",
+            charts.len() >= 75,
+            "예상 채보 수(75개)보다 적습니다: {}",
             charts.len()
         );
 

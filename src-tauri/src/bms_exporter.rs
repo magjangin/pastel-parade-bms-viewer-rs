@@ -192,7 +192,8 @@ fn resolve_line(events: &[GridEvent]) -> (usize, Vec<(usize, &str)>, usize) {
             SlotKind::HoldEnd => &[0, -1, 1],
             SlotKind::HoldStart => &[0, 1],
             SlotKind::Bpm => &[0],
-            SlotKind::Tap => &[0, 1, -1],
+            // 한 순간에 같은 채널로 최대 5개까지 겹친다. 마디 첫 칸이면 앞쪽이 없으므로 뒤로 4칸까지 본다
+            SlotKind::Tap => &[0, 1, -1, 2, -2, 3, -3, 4],
         };
         let free = deltas
             .iter()
@@ -291,7 +292,7 @@ pub fn to_bms(chart: &ParsedChart) -> BmsBuildOutput {
     let mut warnings = Vec::new();
     if merged > 0 {
         warnings.push(format!(
-            "같은 채널·위치에 겹친 노트 {merged}개를 1/768 마디 안에 배치하지 못해 합쳤습니다."
+            "같은 채널·위치에 겹친 노트 {merged}개를 옆 빈 칸에도 배치하지 못해 합쳤습니다."
         ));
     }
     if dropped_chars > 0 {
@@ -328,6 +329,21 @@ mod tests {
         assert_eq!(&body[..4], "0102", "{line}");
         assert!(built.warnings.is_empty(), "{:?}", built.warnings);
         assert!(!built.bms_text.contains("#BMSEDITER_OFFSET"));
+    }
+
+    #[test]
+    fn simultaneous_taps_up_to_five_are_all_kept() {
+        let mut grid = EventGrid::default();
+        for code in ["01", "02", "03", "04", "0A"] {
+            grid.place(1.0, "11", code, SlotKind::Tap);
+        }
+        for code in ["05", "06", "07", "08", "09"] {
+            grid.place(1.5, "11", code, SlotKind::Tap);
+        }
+        let mut out = String::new();
+        assert_eq!(grid.render(&mut out), 0);
+        assert!(out.starts_with("#00111:010203040A"), "{out}");
+        assert!(out.contains("0907050608"), "{out}");
     }
 
     #[test]
