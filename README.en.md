@@ -20,11 +20,11 @@ It is a port of `pastel-parade-bms-viewer` (built with C#/.NET 10 + Avalonia) to
 - `#BMSEDITER_PROFILE pastel_parade`
 - Channels: `1~4`, `v` → `11`, `5~9` → `14`, `i`, `e`, `b`, `f` → `18`, everything else → `12`
 - The original action characters are kept as `#WAVxx action_<ch>.wav`.
-- Notes are placed at 192 ticks per measure, then reduced by the greatest common divisor.
+- Notes are placed at 768 ticks per measure, then reduced by the greatest common divisor.
 
 ## BMS Output Rules
 - **Offset:** MornBeatScore files have no audio time anchor (where the first beat falls), so `#BMSEDITER_OFFSET` is not written. Measure 0 is treated as audio 0 s; adjust it in the editor if needed.
-- **Collisions:** events that land on the same channel and slot are never overwritten. Only a measure line that collides, or whose positions 192 divisions would round, is refined to 384 or 768 divisions; if they still collide at 768 (simultaneous notes), the other event moves to a free slot 1/768 measure away (up to 4 slots for tap notes). Only when no slot is free are events merged, and the count is shown as a warning.
+- **Collisions:** events that land on the same channel and slot are never overwritten. If they collide (simultaneous notes), the other event moves to a free slot 1/768 measure away (up to 4 slots for tap notes). Only when no slot is free are events merged, and the count is shown as a warning.
 - **Metadata lines:** lines such as `bpm 150`, `BPM: 145` or `title=...` (containing `:`/`=`, or only a BPM) are not read as measures (the BPM value still goes to `#BPM`).
 - **Warnings and errors:** conversion warnings appear in the yellow box on the BMS tab and in the export results; errors such as failed saves appear in the status bar and the export results with the reason.
 - **File names:** forbidden characters (`<>:"/\|?*`) and control characters become `_`, names are cut to 120 characters and trailing spaces/dots are removed. `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9` and `LPT1`–`LPT9` (any case, with or without extension) get a `_`, and duplicate names within one export get a number.
