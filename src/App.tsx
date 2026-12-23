@@ -154,6 +154,7 @@ export default function App() {
   async function selectChart(id: string) {
     const reqId = ++detailReqIdRef.current;
     setSelectedId(id);
+    setDetail(null);
     setLoadingDetail(true);
     setStatus(`${id} 로드 중...`);
     try {
@@ -201,12 +202,14 @@ export default function App() {
     });
   }, [scanData, query, groupFilter, coverFilter]);
 
+  const activeDetail = detail && detail.id === selectedId ? detail : null;
+
   // 스테이지 제목 - 노래 제목 - 채보 이름
   const detailTitle = useMemo(() => {
-    if (!detail) return "";
-    const row = scanData?.charts.find((c) => c.id === detail.id)?.row;
-    return [...new Set([row?.title, row?.artist, detail.name])].filter(Boolean).join(" - ");
-  }, [detail, scanData]);
+    if (!activeDetail) return "";
+    const row = scanData?.charts.find((c) => c.id === activeDetail.id)?.row;
+    return [...new Set([row?.title, row?.artist, activeDetail.name])].filter(Boolean).join(" - ");
+  }, [activeDetail, scanData]);
 
   function toggleCheck(id: string) {
     setCheckedIds((prev) => {
@@ -430,7 +433,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="song-list">
+          <div className="song-list" role="listbox" aria-label="채보 목록">
             {filteredCharts.map((c) => (
               <SongRow
                 key={c.id}
@@ -454,8 +457,8 @@ export default function App() {
         <section className="right-pane">
           <div className="detail-header">
             <div className="cover-box">
-              {detail?.coverDataUrl ? (
-                <img src={detail.coverDataUrl} alt={detail.coverName ?? detail.name} />
+              {activeDetail?.coverDataUrl ? (
+                <img src={activeDetail.coverDataUrl} alt={activeDetail.coverName ?? activeDetail.name} />
               ) : (
                 <span style={{ display: "flex", alignItems: "center", gap: 4 }}>
                   <ImageIcon size={14} /> 커버 없음
@@ -465,7 +468,7 @@ export default function App() {
 
             <div className="detail-info">
               <div className="detail-title">
-                {detail ? detailTitle : "채보를 선택하세요"}
+                {activeDetail ? detailTitle : "채보를 선택하세요"}
                 {loadingDetail && (
                   <Loader2
                     size={14}
@@ -474,19 +477,19 @@ export default function App() {
                   />
                 )}
               </div>
-              {detail && (
+              {activeDetail && (
                 <div className="detail-sub">
-                  <span>출처: {detail.sourceFile}</span>
-                  <span>BPM: {detail.bpm}</span>
-                  <span>마디: {detail.measureCount}</span>
-                  <span>노트: {detail.noteCount}</span>
+                  <span>출처: {activeDetail.sourceFile}</span>
+                  <span>BPM: {activeDetail.bpm}</span>
+                  <span>마디: {activeDetail.measureCount}</span>
+                  <span>노트: {activeDetail.noteCount}</span>
                   <span>
-                    커버: {detail.coverName ?? "없음"}
-                    {detail.coverWidth && detail.coverHeight
-                      ? ` (${detail.coverWidth}×${detail.coverHeight})`
+                    커버: {activeDetail.coverName ?? "없음"}
+                    {activeDetail.coverWidth && activeDetail.coverHeight
+                      ? ` (${activeDetail.coverWidth}×${activeDetail.coverHeight})`
                       : ""}
                   </span>
-                  {Object.entries(detail.channelCounts).map(([ch, cnt]) => (
+                  {Object.entries(activeDetail.channelCounts).map(([ch, cnt]) => (
                     <span key={ch} className="badge badge-ch">
                       CH {ch}: {cnt}
                     </span>
@@ -497,8 +500,8 @@ export default function App() {
 
             <button
               className="btn btn-primary"
-              disabled={!detail || exporting || noExportOption}
-              onClick={() => detail && runExport([detail.id])}
+              disabled={!activeDetail || loadingDetail || exporting || noExportOption}
+              onClick={() => activeDetail && runExport([activeDetail.id])}
             >
               <Package size={14} /> 패키지 추출
             </button>
@@ -544,20 +547,20 @@ export default function App() {
                   <div style={{ display: "flex", gap: 6 }}>
                     <button
                       className="btn"
-                      disabled={!detail}
-                      onClick={() => detail && copyText(detail.bmsText, "BMS")}
+                      disabled={!activeDetail || loadingDetail}
+                      onClick={() => activeDetail && copyText(activeDetail.bmsText, "BMS")}
                     >
                       <Copy size={13} /> 복사
                     </button>
                     <button
                       className="btn btn-sky"
-                      disabled={!detail || exporting || savingFile}
+                      disabled={!activeDetail || loadingDetail || exporting || savingFile}
                       onClick={() =>
-                        detail &&
+                        activeDetail &&
                         saveSingleText(
-                          `${sanitizeDefaultFileName(detail.name)}.bms`,
+                          `${sanitizeDefaultFileName(activeDetail.name)}.bms`,
                           "bms",
-                          detail.bmsText
+                          activeDetail.bmsText
                         )
                       }
                     >
@@ -565,11 +568,13 @@ export default function App() {
                     </button>
                   </div>
                 </div>
-                {detail && detail.bmsWarnings.length > 0 && (
-                  <div className="notice-box">{detail.bmsWarnings.join("\n")}</div>
+                {activeDetail && activeDetail.bmsWarnings.length > 0 && (
+                  <div className="notice-box">{activeDetail.bmsWarnings.join("\n")}</div>
                 )}
                 <pre className="bms-viewer">
-                  {detail?.bmsText ?? "좌측 목록에서 채보를 선택하면 BMS가 표시됩니다."}
+                  {loadingDetail
+                    ? "채보 불러오는 중..."
+                    : (activeDetail?.bmsText ?? "좌측 목록에서 채보를 선택하면 BMS가 표시됩니다.")}
                 </pre>
               </>
             )}
@@ -583,20 +588,20 @@ export default function App() {
                   <div style={{ display: "flex", gap: 6 }}>
                     <button
                       className="btn"
-                      disabled={!detail}
-                      onClick={() => detail && copyText(detail.rawScoreText, "원본 score.txt")}
+                      disabled={!activeDetail || loadingDetail}
+                      onClick={() => activeDetail && copyText(activeDetail.rawScoreText, "원본 score.txt")}
                     >
                       <Copy size={13} /> 복사
                     </button>
                     <button
                       className="btn btn-sky"
-                      disabled={!detail || exporting || savingFile}
+                      disabled={!activeDetail || loadingDetail || exporting || savingFile}
                       onClick={() =>
-                        detail &&
+                        activeDetail &&
                         saveSingleText(
-                          `${sanitizeDefaultFileName(detail.name)}.txt`,
+                          `${sanitizeDefaultFileName(activeDetail.name)}.txt`,
                           "txt",
-                          detail.rawScoreText
+                          activeDetail.rawScoreText
                         )
                       }
                     >
@@ -605,7 +610,9 @@ export default function App() {
                   </div>
                 </div>
                 <pre className="bms-viewer">
-                  {detail?.rawScoreText ?? "채보를 선택하세요."}
+                  {loadingDetail
+                    ? "원본 채보 불러오는 중..."
+                    : (activeDetail?.rawScoreText ?? "채보를 선택하세요.")}
                 </pre>
               </>
             )}
