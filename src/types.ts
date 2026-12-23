@@ -1,3 +1,5 @@
+import type { ListRow } from "./SongRow";
+
 export interface ChartSummary {
   id: string;
   name: string;
@@ -8,6 +10,7 @@ export interface ChartSummary {
   noteCount: number;
   hasCover: boolean;
   coverName: string | null;
+  row: ListRow;
 }
 
 export interface ScanResponse {

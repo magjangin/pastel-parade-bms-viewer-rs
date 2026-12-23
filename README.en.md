@@ -8,6 +8,7 @@ A standalone viewer for **Pastel☆Parade** that extracts BMS and cover art.
 It is a port of `pastel-parade-bms-viewer` (built with C#/.NET 10 + Avalonia) to **Tauri v2 + Rust + React**.
 
 ## Features
+- Song list: jackets on the left like the in-game list, with stage and song titles; search by title or file
 - Scans `PastelParade_Data\*.assets` and `PastelParade_Data\StreamingAssets\aa\StandaloneWindows64\*.bundle` in parallel to find charts in the `MornBeatScore` format. It also reads Unity 6 assets that have no TypeTree directly.
 - Treats each line as one measure and handles comments (`//`), simultaneous ticks (`[ab]`) and empty ticks (`0`, `-`, `.`, `_`).
 - Converts charts back to `.bms` in the `#BMSEDITER_PROFILE pastel_parade` format.

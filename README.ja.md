@@ -8,6 +8,7 @@
 C#/.NET 10 + Avalonia で作られた `pastel-parade-bms-viewer` を **Tauri v2 + Rust + React** に移植したバージョンです。
 
 ## 主な機能
+- 曲リスト：ゲーム画面のように左端にジャケットを表示し、ステージ名と曲名で表示します。タイトル・ファイルで検索できます。
 - `PastelParade_Data\*.assets` と `PastelParade_Data\StreamingAssets\aa\StandaloneWindows64\*.bundle` を並列でスキャンし、`MornBeatScore` 形式の譜面を探します。TypeTree のない Unity 6 アセットも直接読み込みます。
 - 1 行を 1 小節とみなし、コメント（`//`）、同時ティック（`[ab]`）、空ティック（`0`、`-`、`.`、`_`）を処理します。
 - 譜面を `#BMSEDITER_PROFILE pastel_parade` 仕様の `.bms` に戻します。

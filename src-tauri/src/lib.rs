@@ -1,7 +1,9 @@
 mod bms_exporter;
+mod jackets;
 mod models;
 mod morn_beat_parser;
 mod scanner;
+mod titles;
 mod unity_bundle;
 
 use std::collections::{BTreeSet, HashMap};
@@ -12,7 +14,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use rayon::prelude::*;
-use tauri::State;
+use tauri::{Manager, State};
 
 use models::{
     ChartDetailResponse, ChartSummary, ExportBatchResult, ExportOptions, ScanResponse,
@@ -60,6 +62,7 @@ async fn scan_library(
                         note_count: parsed.notes.len(),
                         has_cover: entry.cover_path_id.is_some(),
                         cover_name: entry.cover_name.clone(),
+                        row: entry.row.clone(),
                     }
                 })
                 .collect();
@@ -220,6 +223,16 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             charts_by_id: Mutex::new(HashMap::new()),
+        })
+        .register_asynchronous_uri_scheme_protocol(jackets::SCHEME, {
+            let loader = jackets::JacketLoader::new("pastel-parade");
+            move |context, request, responder| {
+                let state = context.app_handle().state::<AppState>();
+                jackets::serve(&loader, &request, responder, |id| {
+                    let songs = state.charts_by_id.lock().unwrap_or_else(|e| e.into_inner());
+                    songs.get(id)?.row.jacket.clone()
+                });
+            }
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![

@@ -6,6 +6,7 @@
 C#/.NET 10 + Avalonia로 만든 `pastel-parade-bms-viewer`를 **Tauri v2 + Rust + React**로 옮긴 버전입니다.
 
 ## 주요 기능
+- 곡 목록: 게임 화면처럼 맨 왼쪽에 자켓이 보이고 스테이지·노래 제목(한국어)으로 보여 주며, 제목·파일로 검색됩니다.
 - `PastelParade_Data\*.assets`와 `PastelParade_Data\StreamingAssets\aa\StandaloneWindows64\*.bundle`을 병렬로 스캔해 `MornBeatScore` 형식 채보를 찾습니다. TypeTree가 없는 Unity 6 에셋도 직접 읽습니다.
 - 한 줄을 1마디로 보고, 주석(`//`), 동시 틱(`[ab]`), 빈 틱(`0`, `-`, `.`, `_`)을 처리합니다.
 - 채보를 `#BMSEDITER_PROFILE pastel_parade` 규격의 `.bms`로 되돌립니다.

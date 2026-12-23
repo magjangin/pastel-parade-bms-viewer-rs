@@ -9,10 +9,12 @@ use base64::Engine;
 use rayon::prelude::*;
 
 use crate::bms_exporter;
+use crate::jackets::ListRow;
 use crate::models::{
     ChartExportResult, ExportBatchResult, ExportOptions, StageChartEntry,
 };
 use crate::morn_beat_parser;
+use crate::titles;
 use crate::unity_bundle::{
     read_external_ress, AssetValue, SerializedFile, UnityBundle, CLASS_TEXTURE2D, CLASS_TEXT_ASSET,
 };
@@ -166,13 +168,16 @@ pub fn scan_charts(game_root: &Path) -> Result<Vec<StageChartEntry>, String> {
             cover_asset_file: cover.as_ref().map(|c| c.file_path.clone()),
             cover_path_id: cover.as_ref().map(|c| c.path_id),
             cover_name: cover.as_ref().map(|c| c.name.clone()),
+            row: ListRow::default(),
         });
     }
 
+    titles::apply(&mut results, &data_dir);
+    // 쓰이지 않는 채보(`_Score_…`)가 맨 앞에 오지 않게 밑줄이 글자 뒤에 오는 대문자로 견준다.
     results.sort_by(|a, b| {
         a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
+            .to_ascii_uppercase()
+            .cmp(&b.name.to_ascii_uppercase())
             .then_with(|| {
                 a.source_file
                     .to_ascii_lowercase()

@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::jackets::ListRow;
+
 #[derive(Debug, Clone)]
 pub struct StageChartEntry {
     pub id: String,
@@ -12,6 +14,8 @@ pub struct StageChartEntry {
     pub cover_asset_file: Option<String>,
     pub cover_path_id: Option<i64>,
     pub cover_name: Option<String>,
+    /// 곡 목록에 보일 것
+    pub row: ListRow,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +46,8 @@ pub struct ChartSummary {
     pub note_count: usize,
     pub has_cover: bool,
     pub cover_name: Option<String>,
+    /// 곡 목록에 보일 것
+    pub row: ListRow,
 }
 
 #[derive(Debug, Clone, Serialize)]

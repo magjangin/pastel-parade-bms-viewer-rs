@@ -15,6 +15,7 @@ import {
   Search,
   Square,
 } from "lucide-react";
+import { SongRow } from "./SongRow";
 import type {
   ChartDetailResponse,
   ChartSummary,
@@ -192,11 +193,20 @@ export default function App() {
       if (!q) return true;
       return (
         c.name.toLowerCase().includes(q) ||
+        c.row.title.toLowerCase().includes(q) ||
+        c.row.artist?.toLowerCase().includes(q) ||
         c.sourceFile.toLowerCase().includes(q) ||
         (c.coverName && c.coverName.toLowerCase().includes(q))
       );
     });
   }, [scanData, query, groupFilter, coverFilter]);
+
+  // 스테이지 제목 - 노래 제목 - 채보 이름
+  const detailTitle = useMemo(() => {
+    if (!detail) return "";
+    const row = scanData?.charts.find((c) => c.id === detail.id)?.row;
+    return [...new Set([row?.title, row?.artist, detail.name])].filter(Boolean).join(" - ");
+  }, [detail, scanData]);
 
   function toggleCheck(id: string) {
     setCheckedIds((prev) => {
@@ -364,7 +374,7 @@ export default function App() {
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="채보명, 에셋 파일명, 커버명 검색..."
+                  placeholder="제목, 노래, 채보명, 파일명 검색..."
                 />
               </div>
               <select
@@ -421,35 +431,17 @@ export default function App() {
           </div>
 
           <div className="song-list">
-            {filteredCharts.map((c) => {
-              const isSelected = c.id === selectedId;
-              const isChecked = checkedIds.has(c.id);
-              return (
-                <div
-                  key={c.id}
-                  className={`song-row ${isSelected ? "selected" : ""}`}
-                  onClick={() => selectChart(c.id)}
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => toggleCheck(c.id)}
-                  />
-                  <div style={{ minWidth: 0 }}>
-                    <div className="song-title">{c.name}</div>
-                    <div className="song-meta">
-                      {c.sourceFile} · BPM {c.bpm} · {c.measureCount}마디 · {c.noteCount}노트
-                    </div>
-                  </div>
-                  <span
-                    className={`badge ${c.hasCover ? "badge-cover" : "badge-nocover"}`}
-                  >
-                    {c.hasCover ? "COVER" : "NO IMG"}
-                  </span>
-                </div>
-              );
-            })}
+            {filteredCharts.map((c) => (
+              <SongRow
+                key={c.id}
+                id={c.id}
+                row={c.row}
+                selected={selectedId === c.id}
+                checked={checkedIds.has(c.id)}
+                onSelect={() => selectChart(c.id)}
+                onCheck={() => toggleCheck(c.id)}
+              />
+            ))}
             {filteredCharts.length === 0 && (
               <div style={{ padding: 24, textAlign: "center", color: "#8b9bb4" }}>
                 {scanning ? "스캔 중..." : "표시할 채보가 없습니다."}
@@ -473,7 +465,7 @@ export default function App() {
 
             <div className="detail-info">
               <div className="detail-title">
-                {detail ? detail.name : "채보를 선택하세요"}
+                {detail ? detailTitle : "채보를 선택하세요"}
                 {loadingDetail && (
                   <Loader2
                     size={14}
