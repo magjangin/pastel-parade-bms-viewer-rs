@@ -525,7 +525,7 @@ export default function App() {
                 className={`tab-btn ${activeTab === "wav" ? "active" : ""}`}
                 onClick={() => setActiveTab("wav")}
               >
-                WAV 매핑 ({detail?.wavMappings.length ?? 0})
+                WAV 매핑 ({activeDetail?.wavMappings.length ?? 0})
               </button>
               <button
                 className={`tab-btn ${activeTab === "export" ? "active" : ""}`}
@@ -583,7 +583,7 @@ export default function App() {
               <>
                 <div className="diff-bar">
                   <span style={{ color: "#8b9bb4", fontSize: 12 }}>
-                    원본 MornBeatScore 텍스트 ({detail?.rawScoreText.length ?? 0} chars)
+                    원본 MornBeatScore 텍스트 ({activeDetail?.rawScoreText.length ?? 0} chars)
                   </span>
                   <div style={{ display: "flex", gap: 6 }}>
                     <button
@@ -630,7 +630,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(detail?.wavMappings ?? []).map((w) => (
+                    {(activeDetail?.wavMappings ?? []).map((w) => (
                       <tr key={w.code}>
                         <td>
                           <code>#WAV{w.code}</code>
