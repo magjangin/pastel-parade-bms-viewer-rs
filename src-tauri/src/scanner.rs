@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -686,6 +687,57 @@ fn is_reserved_device_name(name: &str) -> bool {
     }
 }
 
+/// 같은 디렉터리의 임시 파일에 먼저 쓴 뒤 원자적으로 교체한다. 실패하면 임시 파일을 지운다.
+pub(crate) fn write_file_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let pid = std::process::id();
+    let mut last_err = None;
+    let mut temp_path = None;
+    let mut file = None;
+    for _ in 0..16 {
+        let seq = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".write-{pid}-{seq}.tmp"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                temp_path = Some(candidate);
+                file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let (Some(temp_path), Some(mut file)) = (temp_path, file) else {
+        return Err(last_err.unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "임시 파일을 만들지 못했습니다.",
+            )
+        }));
+    };
+    let write_res = file.write_all(data).and_then(|()| file.flush());
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn export_batch(
     entries: &[StageChartEntry],
     output_dir: &Path,
@@ -727,7 +779,13 @@ pub fn export_batch(
                 if !p.is_file() {
                     return None;
                 }
-                fs::read(p).ok().map(|b| (path_str, Arc::new(b)))
+                match fs::read(p) {
+                    Ok(b) => Some((path_str, Arc::new(b))),
+                    Err(e) => {
+                        eprintln!("[WARN] 커버 캐시 읽기 실패 ({}): {e}", p.display());
+                        None
+                    }
+                }
             })
             .collect()
     } else {
@@ -787,7 +845,7 @@ fn export_one(
         let built = bms_exporter::to_bms(&parsed);
         warnings.extend(built.warnings);
         let bms_name = format!("{safe_name}.bms");
-        if let Err(e) = fs::write(out_dir.join(&bms_name), built.bms_text.as_bytes()) {
+        if let Err(e) = write_file_atomic(&out_dir.join(&bms_name), built.bms_text.as_bytes()) {
             return ChartExportResult {
                 id: entry.id.clone(),
                 name: entry.name.clone(),
@@ -802,7 +860,7 @@ fn export_one(
     }
 
     if options.include_raw_score {
-        if let Err(e) = fs::write(out_dir.join("score.txt"), entry.raw_score_text.as_bytes()) {
+        if let Err(e) = write_file_atomic(&out_dir.join("score.txt"), entry.raw_score_text.as_bytes()) {
             return ChartExportResult {
                 id: entry.id.clone(),
                 name: entry.name.clone(),
@@ -824,7 +882,7 @@ fn export_one(
             _ => None,
         };
         match decoded {
-            Some((_, _, png)) => match fs::write(out_dir.join("cover.png"), &png) {
+            Some((_, _, png)) => match write_file_atomic(&out_dir.join("cover.png"), &png) {
                 Ok(()) => files_written.push("cover.png".to_string()),
                 Err(e) => warnings.push(format!("cover.png 저장 실패: {e}")),
             },
@@ -928,5 +986,31 @@ mod tests {
         assert!(decode_unity_texture(&[0u8; 4], 0, 1, 4).is_none());
         assert!(decode_unity_texture(&[0u8; 4], MAX_TEXTURE_DIM + 1, 1, 4).is_none());
         assert!(decode_unity_texture(&[], 2, 2, 4).is_none());
+    }
+
+    #[test]
+    fn write_file_atomic_replaces_existing_and_cleans_up() {
+        let dir = std::env::temp_dir().join(format!(
+            "pastel-parade-atomic-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("sample.bms");
+        write_file_atomic(&target, b"first").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        write_file_atomic(&target, b"second").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+        // 대상이 디렉터리이면 실패하고 임시 파일이 남지 않아야 함
+        let subdir = dir.join("existing_dir");
+        fs::create_dir_all(&subdir).unwrap();
+        assert!(write_file_atomic(&subdir, b"data").is_err());
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

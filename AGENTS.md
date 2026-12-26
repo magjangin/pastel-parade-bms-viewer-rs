@@ -27,11 +27,11 @@
   - 게임 폴더 선택/스캔, 검색·스테이지 그룹·커버 필터, 체크박스 일괄 선택/추출, BMS 뷰어/원본 `score.txt`/WAV 매핑/일괄 추출 탭
   - 스캔·상세 로드 요청 토큰으로 경합 조건(stale response) 방지, 재스캔 시 상세 로딩 상태 초기화, 중복 추출 진입 가드, StrictMode 정리 가드, 다이얼로그 예외 처리, 저장 기본 파일명 정화(120자·Windows 예약 장치 이름 포함), 내보내기 옵션 미선택 방지
 - **백엔드 (`src-tauri/src/`):**
-  - `unity_bundle.rs`: UnityFS 번들(`open_assets_only`, `info_at_end` 헤더 겹침 차단, LZMA `memlimit`/블록 크기 상한, LZ4 `decompress_into`, 정렬 경계 검증), Unity 6 `SerializedFile` 직접 리더(버전 `14..=99`·`data_offset`/`byte_start` 오버플로·음수 `type_id` 가드, `read_node` 중첩 깊이/0바이트 `Array` 루프 가드), 공유 `.resS` 리더(`read_external_ress`)
+  - `unity_bundle.rs`: UnityFS 번들(`open_assets_only`, `info_at_end` 헤더 겹침 차단, LZMA `memlimit`/블록 크기 상한, LZ4 `decompress_into`, 블록 확장 `try_reserve`, 정렬 경계 검증), Unity 6 `SerializedFile` 직접 리더(버전 `14..=99`·`data_offset`/`byte_start` 오버플로·음수 `type_id`·`AssetValue::as_i64` 오버플로/비유한수 가드, `read_node` 중첩 깊이/0바이트 `Array` 루프 가드), 공유 `.resS` 리더(`read_external_ress`)
   - `morn_beat_parser.rs`: `MornBeatScore` 파서 (UTF-8 BOM 제거, 제어 문자 제외, BPM 폴백)
   - `bms_exporter.rs`: BMS 익스포터 (`#TITLE` 정화, BPM 폴백, 충돌 없는 768분할 그리드)
-  - `scanner.rs`: 단일 패스 `.assets` + 번들 `rayon` 병렬 스캔, 고유 채보 ID 중복 해소, 커버 디코딩·경고 로깅, 단일/일괄 패키지 추출(`export_batch` 커버 `.assets` 파일당 1회 적재 캐시, `<Name>.bms`, `score.txt`, `cover.png`)
-  - `lib.rs`: Tauri IPC 커맨드 (`get_default_path`, `scan_library`, `load_chart_detail`, `export_charts`, `save_text_file`, `open_folder`), `Mutex` poison 복구, `export_charts`/`save_text_file` 입력 검증, `open_folder` 디렉터리 전용 가드 및 단위·실측 테스트
+  - `scanner.rs`: 단일 패스 `.assets` + 번들 `rayon` 병렬 스캔, 고유 채보 ID 중복 해소, 커버 디코딩·경고 로깅, `write_file_atomic` 동일 디렉터리 임시 파일 원자적 저장(실패 시 정리), 단일/일괄 패키지 추출(`export_batch` 커버 `.assets` 파일당 1회 적재 캐시·읽기 오류 경고 로그, `<Name>.bms`, `score.txt`, `cover.png`)
+  - `lib.rs`: Tauri IPC 커맨드 (`get_default_path`, `scan_library`, `load_chart_detail`, `export_charts`, `save_text_file`, `open_folder`), `Mutex` poison 복구, `export_charts`/`save_text_file` 입력 검증 및 `write_file_atomic` 원자적 저장, `open_folder` 디렉터리 전용 가드 및 단위·실측 테스트
 - **Tauri 식별자:** `com.hwayoungwang.pastel-parade-bms-viewer-rs` / Product Name: `Pastel Parade BMS Viewer RS`
 
 ## 3. 실측 검증 결과 (`H:\steam\steamapps\common\PastelParade`)

@@ -521,6 +521,8 @@ impl UnityBundle {
             let slice = &raw[cur..cur + c_sz];
             cur += c_sz;
             let decomp = decompress_block(slice, u_sz, b_comp)?;
+            data.try_reserve(decomp.len())
+                .map_err(|e| format!("번들 데이터 버퍼 확장 실패: {e}"))?;
             data.extend_from_slice(&decomp);
         }
 
@@ -601,8 +603,8 @@ impl AssetValue {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             AssetValue::Int(v) => Some(*v),
-            AssetValue::UInt(v) => Some(*v as i64),
-            AssetValue::Float(v) => Some(*v as i64),
+            AssetValue::UInt(v) => i64::try_from(*v).ok(),
+            AssetValue::Float(v) if v.is_finite() => Some(*v as i64),
             _ => None,
         }
     }
@@ -1174,5 +1176,14 @@ mod lzma_block_tests {
         assert!(read_external_ress(Path::new("C:/dummy/a.assets"), "..", 0, 4).is_none());
         assert!(read_external_ress(Path::new("C:/dummy/a.assets"), "a\0b", 0, 4).is_none());
         assert!(read_external_ress(Path::new("C:/dummy/a.assets"), "a.resS:ads", 0, 4).is_none());
+    }
+
+    #[test]
+    fn asset_value_as_i64_guards_overflow_and_non_finite() {
+        assert_eq!(AssetValue::UInt(u64::MAX).as_i64(), None);
+        assert_eq!(AssetValue::UInt(42).as_i64(), Some(42));
+        assert_eq!(AssetValue::Float(f64::NAN).as_i64(), None);
+        assert_eq!(AssetValue::Float(f64::INFINITY).as_i64(), None);
+        assert_eq!(AssetValue::Float(12.9).as_i64(), Some(12));
     }
 }
