@@ -26,10 +26,10 @@ import type {
 
 type TabKey = "bms" | "raw" | "wav" | "export";
 
-const RESERVED_DEVICE_STEM_RE = /^(CON|PRN|AUX|NUL|(COM|LPT)[1-9¹²³])$/i;
+const RESERVED_DEVICE_STEM_RE = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[1-9¹²³])$/i;
 
 function sanitizeDefaultFileName(name: string): string {
-  let cleaned = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_");
+  let cleaned = name.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
   const chars = Array.from(cleaned);
   if (chars.length > 120) {
     cleaned = chars.slice(0, 120).join("");

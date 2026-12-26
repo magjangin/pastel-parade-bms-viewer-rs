@@ -10,6 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -23,6 +24,7 @@ use models::{
 
 struct AppState {
     charts_by_id: Mutex<HashMap<String, StageChartEntry>>,
+    scan_gen: AtomicU64,
 }
 
 #[tauri::command]
@@ -36,6 +38,7 @@ async fn scan_library(
     path: Option<String>,
 ) -> Result<ScanResponse, String> {
     let game_root = scanner::normalize_game_root(path.as_deref());
+    let gen = state.scan_gen.fetch_add(1, Ordering::AcqRel) + 1;
     let game_root_str = game_root.to_string_lossy().to_string();
 
     let (entries, summaries, source_files, duration_ms) =
@@ -83,14 +86,17 @@ async fn scan_library(
     let total_charts = summaries.len();
     let with_cover_count = summaries.iter().filter(|c| c.has_cover).count();
 
-    {
+    // 더 최신 스캔이 시작됐으면 오래된 스캔 결과로 백엔드 상태를 덮어쓰지 않는다.
+    if state.scan_gen.load(Ordering::Acquire) == gen {
         let mut map = state
             .charts_by_id
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        map.clear();
-        for e in entries {
-            map.insert(e.id.clone(), e);
+        if state.scan_gen.load(Ordering::Acquire) == gen {
+            map.clear();
+            for e in entries {
+                map.insert(e.id.clone(), e);
+            }
         }
     }
 
@@ -186,7 +192,7 @@ async fn export_charts(
     if entries.is_empty() {
         return Err("추출할 채보가 없습니다.".into());
     }
-    let out_path = PathBuf::from(output_dir);
+    let out_path = PathBuf::from(output_dir.trim());
 
     tauri::async_runtime::spawn_blocking(move || {
         scanner::export_batch(&entries, &out_path, &options)
@@ -197,17 +203,18 @@ async fn export_charts(
 
 #[tauri::command]
 fn save_text_file(path: String, content: String) -> Result<usize, String> {
-    if path.trim().is_empty() {
+    let target = path.trim();
+    if target.is_empty() {
         return Err("저장 경로가 비어 있습니다.".into());
     }
     let bytes = content.as_bytes();
-    fs::write(&path, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
+    fs::write(target, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
     Ok(bytes.len())
 }
 
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
-    let p = Path::new(&path);
+    let p = Path::new(path.trim());
     if !p.is_dir() {
         return Err(format!("폴더가 존재하지 않습니다: {path}"));
     }
@@ -223,6 +230,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             charts_by_id: Mutex::new(HashMap::new()),
+            scan_gen: AtomicU64::new(0),
         })
         .register_asynchronous_uri_scheme_protocol(jackets::SCHEME, {
             let loader = jackets::JacketLoader::new("pastel-parade");
