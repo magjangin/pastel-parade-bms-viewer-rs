@@ -30,6 +30,7 @@ type TabKey = "bms" | "raw" | "wav" | "export";
 
 const RESERVED_DEVICE_STEM_RE = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[1-9¹²³])$/i;
 const MAX_EXPORT_RESULT_ROWS = 200;
+const DETAIL_REPEAT_DEBOUNCE_MS = 120;
 
 function sanitizeDefaultFileName(name: string): string {
   let cleaned = name.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
@@ -80,6 +81,7 @@ export default function App() {
   const [status, setStatus] = useState("초기화 중...");
   const scanReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
+  const detailTimerRef = useRef<number | null>(null);
   const exportingRef = useRef(false);
   const savingRef = useRef(false);
   const scrollRafRef = useRef<number | null>(null);
@@ -107,6 +109,10 @@ export default function App() {
       unlisten?.();
       scanReqIdRef.current += 1;
       detailReqIdRef.current += 1;
+      if (detailTimerRef.current !== null) {
+        window.clearTimeout(detailTimerRef.current);
+        detailTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -133,6 +139,10 @@ export default function App() {
     if (exportingRef.current) return;
     const reqId = ++scanReqIdRef.current;
     detailReqIdRef.current += 1;
+    if (detailTimerRef.current !== null) {
+      window.clearTimeout(detailTimerRef.current);
+      detailTimerRef.current = null;
+    }
     setLoadingDetail(false);
     const pathToUse = (targetPath ?? gameRoot).trim();
     setScanning(true);
@@ -186,28 +196,42 @@ export default function App() {
     }
   }
 
-  const selectChart = useCallback(async (id: string) => {
+  const selectChart = useCallback(async (id: string, deferLoad = false) => {
     const reqId = ++detailReqIdRef.current;
+    if (detailTimerRef.current !== null) {
+      window.clearTimeout(detailTimerRef.current);
+      detailTimerRef.current = null;
+    }
     setSelectedId(id);
     setDetail(null);
     setLoadingDetail(true);
     setStatus(`${id} 로드 중...`);
-    try {
-      const res = await invoke<ChartDetailResponse>("load_chart_detail", { id });
-      if (detailReqIdRef.current !== reqId) return;
-      setDetail(res);
-      setStatus(
-        `${res.name} 로드 완료 (마디 ${res.measureCount}, 노트 ${res.noteCount}, ${res.loadMs}ms)`
-      );
-    } catch (e) {
-      if (detailReqIdRef.current !== reqId) return;
-      setDetail(null);
-      setStatus(`채보 로드 실패: ${String(e)}`);
-    } finally {
-      if (detailReqIdRef.current === reqId) {
-        setLoadingDetail(false);
+    const runFetch = async () => {
+      try {
+        const res = await invoke<ChartDetailResponse>("load_chart_detail", { id });
+        if (detailReqIdRef.current !== reqId) return;
+        setDetail(res);
+        setStatus(
+          `${res.name} 로드 완료 (마디 ${res.measureCount}, 노트 ${res.noteCount}, ${res.loadMs}ms)`
+        );
+      } catch (e) {
+        if (detailReqIdRef.current !== reqId) return;
+        setDetail(null);
+        setStatus(`채보 로드 실패: ${String(e)}`);
+      } finally {
+        if (detailReqIdRef.current === reqId) {
+          setLoadingDetail(false);
+        }
       }
+    };
+    if (deferLoad) {
+      detailTimerRef.current = window.setTimeout(() => {
+        detailTimerRef.current = null;
+        void runFetch();
+      }, DETAIL_REPEAT_DEBOUNCE_MS);
+      return;
     }
+    await runFetch();
   }, []);
 
   const stageGroups = useMemo(() => {
@@ -282,7 +306,7 @@ export default function App() {
       if (!next) return;
       e.preventDefault();
       if (next.id !== selectedIdRef.current) {
-        void selectChart(next.id);
+        void selectChart(next.id, e.repeat);
       }
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
