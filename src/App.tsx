@@ -29,6 +29,7 @@ import type {
 type TabKey = "bms" | "raw" | "wav" | "export";
 
 const RESERVED_DEVICE_STEM_RE = /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(COM|LPT)[1-9¹²³])$/i;
+const MAX_EXPORT_RESULT_ROWS = 200;
 
 function sanitizeDefaultFileName(name: string): string {
   let cleaned = name.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
@@ -80,6 +81,8 @@ export default function App() {
   const scanReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
   const exportingRef = useRef(false);
+  const savingRef = useRef(false);
+  const scrollRafRef = useRef<number | null>(null);
   const songListRef = useRef<HTMLDivElement | null>(null);
   const filteredChartsRef = useRef<ChartSummary[]>([]);
   const selectedIdRef = useRef<string | null>(null);
@@ -127,6 +130,7 @@ export default function App() {
   }, []);
 
   async function runScan(targetPath?: string) {
+    if (exportingRef.current) return;
     const reqId = ++scanReqIdRef.current;
     detailReqIdRef.current += 1;
     setLoadingDetail(false);
@@ -165,6 +169,7 @@ export default function App() {
   }
 
   async function handlePickGameFolder() {
+    if (exportingRef.current || scanning) return;
     try {
       const picked = await open({
         directory: true,
@@ -279,7 +284,11 @@ export default function App() {
       if (next.id !== selectedIdRef.current) {
         void selectChart(next.id);
       }
-      requestAnimationFrame(() => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
         const rowEl = songListRef.current?.querySelector<HTMLElement>(
           `[data-song-id="${CSS.escape(next.id)}"]`,
         );
@@ -287,7 +296,13 @@ export default function App() {
       });
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
   }, [selectChart]);
 
   const activeDetail = detail && detail.id === selectedId ? detail : null;
@@ -304,6 +319,18 @@ export default function App() {
     const row = scanData?.charts.find((c) => c.id === activeDetail.id)?.row;
     return [...new Set([row?.title, row?.artist, activeDetail.name])].filter(Boolean).join(" - ");
   }, [activeDetail, scanData]);
+
+  const exportResultView = useMemo(() => {
+    if (!exportResult) return { rows: [], hidden: 0, total: 0 };
+    const failed = exportResult.results.filter((r) => !r.ok);
+    const ok = exportResult.results.filter((r) => r.ok);
+    const ordered = [...failed, ...ok];
+    return {
+      rows: ordered.slice(0, MAX_EXPORT_RESULT_ROWS),
+      hidden: Math.max(0, ordered.length - MAX_EXPORT_RESULT_ROWS),
+      total: ordered.length,
+    };
+  }, [exportResult]);
 
   const toggleCheck = useCallback((id: string) => {
     setCheckedIds((prev) => {
@@ -338,7 +365,8 @@ export default function App() {
   }
 
   async function saveSingleText(defaultFileName: string, ext: string, content: string) {
-    if (savingFile) return;
+    if (savingRef.current || savingFile) return;
+    savingRef.current = true;
     setSavingFile(true);
     try {
       const path = await save({
@@ -352,6 +380,7 @@ export default function App() {
     } catch (e) {
       setStatus(`저장 실패: ${String(e)}`);
     } finally {
+      savingRef.current = false;
       setSavingFile(false);
     }
   }
@@ -362,7 +391,7 @@ export default function App() {
     !exportOptions.includeCover;
 
   async function runExport(ids: string[]) {
-    if (exporting || exportingRef.current || ids.length === 0) return;
+    if (exporting || exportingRef.current || scanning || ids.length === 0) return;
     if (noExportOption) {
       setStatus("추출할 항목을 하나 이상 선택하세요.");
       return;
@@ -455,13 +484,13 @@ export default function App() {
             onChange={(e) => setGameRoot(e.target.value)}
             placeholder="PastelParade 설치 폴더 경로"
           />
-          <button className="btn" onClick={handlePickGameFolder} disabled={scanning}>
+          <button className="btn" onClick={handlePickGameFolder} disabled={scanning || exporting}>
             <FolderOpen size={14} /> 폴더
           </button>
           <button
             className="btn btn-primary"
             onClick={() => runScan()}
-            disabled={scanning}
+            disabled={scanning || exporting}
           >
             {scanning ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
             스캔
@@ -552,7 +581,7 @@ export default function App() {
               <button
                 className="btn btn-sky"
                 style={{ padding: "4px 9px", fontSize: "11px" }}
-                disabled={checkedIds.size === 0 || exporting || noExportOption}
+                disabled={checkedIds.size === 0 || exporting || scanning || noExportOption}
                 onClick={() => runExport(Array.from(checkedIds))}
               >
                 <Package size={13} /> 선택 추출 ({checkedIds.size})
@@ -627,7 +656,7 @@ export default function App() {
 
             <button
               className="btn btn-primary"
-              disabled={!activeDetail || loadingDetail || exporting || noExportOption}
+              disabled={!activeDetail || loadingDetail || exporting || scanning || noExportOption}
               onClick={() => activeDetail && runExport([activeDetail.id])}
             >
               <Package size={14} /> 패키지 추출
@@ -836,7 +865,7 @@ export default function App() {
                     )}
                     <button
                       className="btn btn-primary"
-                      disabled={exporting || checkedIds.size === 0 || noExportOption}
+                      disabled={exporting || scanning || checkedIds.size === 0 || noExportOption}
                       onClick={() => runExport(Array.from(checkedIds))}
                     >
                       {exporting ? (
@@ -869,7 +898,7 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {exportResult.results.map((r, idx) => (
+                        {exportResultView.rows.map((r, idx) => (
                           <tr key={`${r.id}-${idx}`}>
                             <td>{r.name}</td>
                             <td>
@@ -905,6 +934,11 @@ export default function App() {
                         ))}
                       </tbody>
                     </table>
+                    {exportResultView.hidden > 0 && (
+                      <div style={{ fontSize: 11, color: "#8b9bb4", marginTop: 6 }}>
+                        전체 {exportResultView.total}건 중 {exportResultView.rows.length}건 표시 (실패 항목 우선, 나머지 {exportResultView.hidden}건 생략)
+                      </div>
+                    )}
                   </div>
                 )}
               </>
