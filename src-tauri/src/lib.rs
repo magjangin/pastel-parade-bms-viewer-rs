@@ -11,10 +11,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
-use tauri::{Manager, State};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportProgressEvent {
+    done: usize,
+    total: usize,
+}
 
 use models::{
     ChartDetailResponse, ChartSummary, ExportBatchResult, ExportOptions, ScanResponse,
@@ -26,7 +34,7 @@ struct AppState {
     scan_gen: AtomicU64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_default_path() -> String {
     scanner::DEFAULT_GAME_PATH.to_string()
 }
@@ -166,6 +174,7 @@ async fn load_chart_detail(
 
 #[tauri::command]
 async fn export_charts(
+    app: AppHandle,
     state: State<'_, AppState>,
     ids: Vec<String>,
     output_dir: String,
@@ -194,13 +203,30 @@ async fn export_charts(
     let out_path = PathBuf::from(output_dir.trim());
 
     tauri::async_runtime::spawn_blocking(move || {
-        scanner::export_batch(&entries, &out_path, &options)
+        let last_emit = Mutex::new(None::<Instant>);
+        scanner::export_batch_with_progress(&entries, &out_path, &options, |done, total| {
+            let should_emit = {
+                let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+                let now = Instant::now();
+                if done >= total
+                    || last.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(80))
+                {
+                    *last = Some(now);
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_emit {
+                let _ = app.emit("export-progress", ExportProgressEvent { done, total });
+            }
+        })
     })
     .await
     .map_err(|e| format!("추출 스레드 오류: {e}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_text_file(path: String, content: String) -> Result<usize, String> {
     let target = path.trim();
     if target.is_empty() {
@@ -212,7 +238,7 @@ fn save_text_file(path: String, content: String) -> Result<usize, String> {
     Ok(bytes.len())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_folder(path: String) -> Result<(), String> {
     let p = Path::new(path.trim());
     if !p.is_dir() {

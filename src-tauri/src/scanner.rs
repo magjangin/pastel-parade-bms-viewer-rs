@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -738,12 +738,23 @@ pub(crate) fn write_file_atomic(path: &Path, data: &[u8]) -> std::io::Result<()>
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn export_batch(
     entries: &[StageChartEntry],
     output_dir: &Path,
     options: &ExportOptions,
 ) -> ExportBatchResult {
+    export_batch_with_progress(entries, output_dir, options, |_, _| {})
+}
+
+pub fn export_batch_with_progress(
+    entries: &[StageChartEntry],
+    output_dir: &Path,
+    options: &ExportOptions,
+    on_progress: impl Fn(usize, usize) + Sync,
+) -> ExportBatchResult {
     let started = Instant::now();
+    let total = entries.len();
 
     // 채보 폴더 이름을 한 번의 추출 안에서 대소문자 무시로 중복 제거한다
     // (다른 파일에 같은 이름의 채보가 있으면 덮어쓰지 않도록).
@@ -762,41 +773,56 @@ pub fn export_batch(
         })
         .collect();
 
-    // 일괄 추출 시 동일 .assets 파일(예: 32MB sharedassets0.assets)을 반복 읽지 않도록 1회만 적재한다.
-    let asset_cache: HashMap<String, Arc<Vec<u8>>> = if options.include_cover {
-        let mut unique_files: HashSet<String> = HashSet::new();
-        for entry in entries {
-            if entry.cover_path_id.is_some() {
-                if let Some(ref f) = entry.cover_asset_file {
-                    unique_files.insert(f.clone());
-                }
-            }
-        }
-        unique_files
-            .into_par_iter()
-            .filter_map(|path_str| {
-                let p = Path::new(&path_str);
-                if !p.is_file() {
-                    return None;
-                }
-                match fs::read(p) {
-                    Ok(b) => Some((path_str, Arc::new(b))),
-                    Err(e) => {
-                        eprintln!("[WARN] 커버 캐시 읽기 실패 ({}): {e}", p.display());
-                        None
+    let done = AtomicUsize::new(0);
+    let run_items = || {
+        // 일괄 추출 시 동일 .assets 파일(예: 32MB sharedassets0.assets)을 반복 읽지 않도록 1회만 적재한다.
+        let asset_cache: HashMap<String, Arc<Vec<u8>>> = if options.include_cover {
+            let mut unique_files: HashSet<String> = HashSet::new();
+            for entry in entries {
+                if entry.cover_path_id.is_some() {
+                    if let Some(ref f) = entry.cover_asset_file {
+                        unique_files.insert(f.clone());
                     }
                 }
+            }
+            unique_files
+                .into_par_iter()
+                .filter_map(|path_str| {
+                    let p = Path::new(&path_str);
+                    if !p.is_file() {
+                        return None;
+                    }
+                    match fs::read(p) {
+                        Ok(b) => Some((path_str, Arc::new(b))),
+                        Err(e) => {
+                            eprintln!("[WARN] 커버 캐시 읽기 실패 ({}): {e}", p.display());
+                            None
+                        }
+                    }
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+
+        entries
+            .par_iter()
+            .zip(safe_names.into_par_iter())
+            .map(|(entry, safe_name)| {
+                let res = export_one(entry, output_dir, options, safe_name, &asset_cache);
+                let cur = done.fetch_add(1, Ordering::Relaxed) + 1;
+                on_progress(cur, total);
+                res
             })
-            .collect()
-    } else {
-        HashMap::new()
+            .collect::<Vec<ChartExportResult>>()
     };
 
-    let results: Vec<ChartExportResult> = entries
-        .par_iter()
-        .zip(safe_names.into_par_iter())
-        .map(|(entry, safe_name)| export_one(entry, output_dir, options, safe_name, &asset_cache))
-        .collect();
+    // SMR HDD 병렬 쓰기 폭주를 줄이기 위해 추출 전용 풀을 4개 워커로 제한한다.
+    let results: Vec<ChartExportResult> = match rayon::ThreadPoolBuilder::new().num_threads(4).build()
+    {
+        Ok(pool) => pool.install(run_items),
+        Err(_) => run_items(),
+    };
 
     let succeeded = results.iter().filter(|r| r.ok).count();
     let failed = results.len() - succeeded;

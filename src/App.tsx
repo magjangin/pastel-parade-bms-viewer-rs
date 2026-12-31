@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   CheckSquare,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   Search,
   Square,
+  X,
 } from "lucide-react";
 import { SongRow } from "./SongRow";
 import type {
@@ -70,12 +72,40 @@ export default function App() {
   });
   const [exportOutDir, setExportOutDir] = useState("");
   const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<{ done: number; total: number } | null>(null);
   const [savingFile, setSavingFile] = useState(false);
   const [exportResult, setExportResult] = useState<ExportBatchResult | null>(null);
 
   const [status, setStatus] = useState("초기화 중...");
   const scanReqIdRef = useRef(0);
   const detailReqIdRef = useRef(0);
+  const exportingRef = useRef(false);
+  const songListRef = useRef<HTMLDivElement | null>(null);
+  const filteredChartsRef = useRef<ChartSummary[]>([]);
+  const selectedIdRef = useRef<string | null>(null);
+  const deferredQuery = useDeferredValue(query);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    listen<{ done: number; total: number }>("export-progress", (ev) => {
+      if (!active || !exportingRef.current) return;
+      const { done, total } = ev.payload;
+      setExportProgress({ done, total });
+      setStatus(`추출 중... (${done}/${total})`);
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+      scanReqIdRef.current += 1;
+      detailReqIdRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -151,7 +181,7 @@ export default function App() {
     }
   }
 
-  async function selectChart(id: string) {
+  const selectChart = useCallback(async (id: string) => {
     const reqId = ++detailReqIdRef.current;
     setSelectedId(id);
     setDetail(null);
@@ -173,7 +203,7 @@ export default function App() {
         setLoadingDetail(false);
       }
     }
-  }
+  }, []);
 
   const stageGroups = useMemo(() => {
     if (!scanData) return [];
@@ -184,25 +214,89 @@ export default function App() {
     return Array.from(set).sort();
   }, [scanData]);
 
+  const searchBlobs = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of scanData?.charts ?? []) {
+      const blob = [
+        c.name,
+        c.row.title,
+        c.row.artist ?? "",
+        c.sourceFile,
+        c.coverName ?? "",
+      ]
+        .join(" ")
+        .normalize("NFC")
+        .toLowerCase();
+      map.set(c.id, blob);
+    }
+    return map;
+  }, [scanData]);
+
   const filteredCharts = useMemo<ChartSummary[]>(() => {
     if (!scanData) return [];
-    const q = query.trim().toLowerCase();
+    const tokens = deferredQuery
+      .normalize("NFC")
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
     return scanData.charts.filter((c) => {
       if (groupFilter !== "ALL" && c.stageGroup !== groupFilter) return false;
       if (coverFilter === "WITH" && !c.hasCover) return false;
       if (coverFilter === "WITHOUT" && c.hasCover) return false;
-      if (!q) return true;
-      return (
-        c.name.toLowerCase().includes(q) ||
-        c.row.title.toLowerCase().includes(q) ||
-        c.row.artist?.toLowerCase().includes(q) ||
-        c.sourceFile.toLowerCase().includes(q) ||
-        (c.coverName && c.coverName.toLowerCase().includes(q))
-      );
+      if (tokens.length === 0) return true;
+      const blob = searchBlobs.get(c.id) ?? "";
+      return tokens.every((t) => blob.includes(t));
     });
-  }, [scanData, query, groupFilter, coverFilter]);
+  }, [scanData, searchBlobs, deferredQuery, groupFilter, coverFilter]);
+
+  filteredChartsRef.current = filteredCharts;
+  selectedIdRef.current = selectedId;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      const active = document.activeElement as HTMLElement | null;
+      for (const el of [target, active]) {
+        if (!el) continue;
+        const tag = el.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable) {
+          return;
+        }
+      }
+      const list = filteredChartsRef.current;
+      if (list.length === 0) return;
+      const curIdx = list.findIndex((c) => c.id === selectedIdRef.current);
+      const nextIdx =
+        e.key === "ArrowDown"
+          ? curIdx === -1 ? 0 : Math.min(curIdx + 1, list.length - 1)
+          : curIdx === -1 ? 0 : Math.max(curIdx - 1, 0);
+      const next = list[nextIdx];
+      if (!next) return;
+      e.preventDefault();
+      if (next.id !== selectedIdRef.current) {
+        void selectChart(next.id);
+      }
+      requestAnimationFrame(() => {
+        const rowEl = songListRef.current?.querySelector<HTMLElement>(
+          `[data-song-id="${CSS.escape(next.id)}"]`,
+        );
+        rowEl?.scrollIntoView({ block: "nearest" });
+      });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectChart]);
 
   const activeDetail = detail && detail.id === selectedId ? detail : null;
+  const deferredBmsText = useDeferredValue(
+    activeDetail?.bmsText ?? "좌측 목록에서 채보를 선택하면 BMS가 표시됩니다.",
+  );
+  const deferredRawScoreText = useDeferredValue(
+    activeDetail?.rawScoreText ?? "채보를 선택하세요.",
+  );
 
   // 스테이지 제목 - 노래 제목 - 채보 이름
   const detailTitle = useMemo(() => {
@@ -211,14 +305,14 @@ export default function App() {
     return [...new Set([row?.title, row?.artist, activeDetail.name])].filter(Boolean).join(" - ");
   }, [activeDetail, scanData]);
 
-  function toggleCheck(id: string) {
+  const toggleCheck = useCallback((id: string) => {
     setCheckedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  }
+  }, []);
 
   function toggleAllFiltered() {
     const allChecked =
@@ -268,11 +362,12 @@ export default function App() {
     !exportOptions.includeCover;
 
   async function runExport(ids: string[]) {
-    if (exporting || ids.length === 0) return;
+    if (exporting || exportingRef.current || ids.length === 0) return;
     if (noExportOption) {
       setStatus("추출할 항목을 하나 이상 선택하세요.");
       return;
     }
+    exportingRef.current = true;
     let outDir = exportOutDir.trim();
     if (!outDir) {
       try {
@@ -281,18 +376,23 @@ export default function App() {
           multiple: false,
           title: "추출할 상위 폴더 선택",
         });
-        if (typeof picked !== "string" || !picked) return;
+        if (typeof picked !== "string" || !picked) {
+          exportingRef.current = false;
+          return;
+        }
         outDir = picked;
         setExportOutDir(picked);
       } catch (e) {
+        exportingRef.current = false;
         setStatus(`출력 폴더 선택 실패: ${String(e)}`);
         return;
       }
     }
 
     setExporting(true);
+    setExportProgress({ done: 0, total: ids.length });
     setActiveTab("export");
-    setStatus(`${ids.length}개 채보 병렬 추출 중...`);
+    setStatus(`${ids.length}개 채보 병렬 추출 중... (0/${ids.length})`);
     try {
       const res = await invoke<ExportBatchResult>("export_charts", {
         ids,
@@ -306,7 +406,9 @@ export default function App() {
     } catch (e) {
       setStatus(`추출 실패: ${String(e)}`);
     } finally {
+      exportingRef.current = false;
       setExporting(false);
+      setExportProgress(null);
     }
   }
 
@@ -377,8 +479,33 @@ export default function App() {
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape" && query) {
+                      e.preventDefault();
+                      setQuery("");
+                    }
+                  }}
                   placeholder="제목, 노래, 채보명, 파일명 검색..."
                 />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="검색어 지우기"
+                    title="검색어 지우기 (Esc)"
+                    onClick={() => setQuery("")}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      background: "transparent",
+                      border: "none",
+                      color: "#8b9bb4",
+                      cursor: "pointer",
+                      padding: 2,
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                )}
               </div>
               <select
                 className="select"
@@ -433,7 +560,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="song-list" role="listbox" aria-label="채보 목록">
+          <div className="song-list" role="listbox" aria-label="채보 목록" ref={songListRef}>
             {filteredCharts.map((c) => (
               <SongRow
                 key={c.id}
@@ -441,8 +568,8 @@ export default function App() {
                 row={c.row}
                 selected={selectedId === c.id}
                 checked={checkedIds.has(c.id)}
-                onSelect={() => selectChart(c.id)}
-                onCheck={() => toggleCheck(c.id)}
+                onSelectId={selectChart}
+                onCheckId={toggleCheck}
               />
             ))}
             {filteredCharts.length === 0 && (
@@ -572,9 +699,7 @@ export default function App() {
                   <div className="notice-box">{activeDetail.bmsWarnings.join("\n")}</div>
                 )}
                 <pre className="bms-viewer">
-                  {loadingDetail
-                    ? "채보 불러오는 중..."
-                    : (activeDetail?.bmsText ?? "좌측 목록에서 채보를 선택하면 BMS가 표시됩니다.")}
+                  {loadingDetail ? "채보 불러오는 중..." : deferredBmsText}
                 </pre>
               </>
             )}
@@ -610,9 +735,7 @@ export default function App() {
                   </div>
                 </div>
                 <pre className="bms-viewer">
-                  {loadingDetail
-                    ? "원본 채보 불러오는 중..."
-                    : (activeDetail?.rawScoreText ?? "채보를 선택하세요.")}
+                  {loadingDetail ? "원본 채보 불러오는 중..." : deferredRawScoreText}
                 </pre>
               </>
             )}
@@ -721,7 +844,9 @@ export default function App() {
                       ) : (
                         <Package size={14} />
                       )}
-                      선택 항목 추출 ({checkedIds.size})
+                      {exporting && exportProgress
+                        ? `추출 중... (${exportProgress.done}/${exportProgress.total})`
+                        : `선택 항목 추출 (${checkedIds.size})`}
                     </button>
                   </div>
                 </div>
