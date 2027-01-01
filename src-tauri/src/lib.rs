@@ -3,6 +3,7 @@ mod jackets;
 mod models;
 mod morn_beat_parser;
 mod scanner;
+mod texture_png;
 mod titles;
 mod unity_bundle;
 

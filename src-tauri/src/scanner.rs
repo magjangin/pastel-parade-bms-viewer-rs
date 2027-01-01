@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Cursor, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use crate::models::{
     ChartExportResult, ExportBatchResult, ExportOptions, StageChartEntry,
 };
 use crate::morn_beat_parser;
+use crate::texture_png;
 use crate::titles;
 use crate::unity_bundle::{
     read_external_ress, AssetValue, SerializedFile, UnityBundle, CLASS_TEXTURE2D, CLASS_TEXT_ASSET,
@@ -432,12 +433,10 @@ fn load_cover_png_from_bytes(
                     }
 
                     if !raw.is_empty() {
-                        if let Some(rgba) =
-                            decode_unity_texture(&raw, w as usize, h as usize, fmt_i32)
+                        if let Some(png) =
+                            texture_png::encode(&raw, w as usize, h as usize, fmt_i32)
                         {
-                            if let Some(png) = encode_flipped_png(rgba, w as u32, h as u32) {
-                                return Some((w as u32, h as u32, png));
-                            }
+                            return Some((w as u32, h as u32, png));
                         }
                     }
                 }
@@ -456,177 +455,13 @@ fn load_cover_png_from_bytes(
             return None;
         }
     };
-    let rgba = decode_unity_texture(&raw, w, h, fmt)?;
-    let png = encode_flipped_png(rgba, w as u32, h as u32)?;
+    let png = texture_png::encode(&raw, w, h, fmt)?;
     Some((w as u32, h as u32, png))
 }
 
 pub fn png_to_data_url(png_bytes: &[u8]) -> String {
     let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
     format!("data:image/png;base64,{b64}")
-}
-
-fn alloc_u32_buf(count: usize) -> Option<Vec<u32>> {
-    let mut buf = Vec::new();
-    buf.try_reserve_exact(count).ok()?;
-    buf.resize(count, 0);
-    Some(buf)
-}
-
-fn alloc_u8_with_capacity(cap: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(cap).ok()?;
-    Some(out)
-}
-
-fn u32_bgra_to_rgba(pixels: &[u32]) -> Option<Vec<u8>> {
-    let cap = pixels.len().checked_mul(4)?;
-    let mut out = alloc_u8_with_capacity(cap)?;
-    for &p in pixels {
-        let b = (p & 0xFF) as u8;
-        let g = ((p >> 8) & 0xFF) as u8;
-        let r = ((p >> 16) & 0xFF) as u8;
-        let a = ((p >> 24) & 0xFF) as u8;
-        out.extend_from_slice(&[r, g, b, a]);
-    }
-    Some(out)
-}
-
-fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec<u8>> {
-    if data.is_empty() || !(1..=MAX_TEXTURE_DIM).contains(&w) || !(1..=MAX_TEXTURE_DIM).contains(&h)
-    {
-        return None;
-    }
-    let count = w.checked_mul(h)?;
-    match fmt {
-        // RGB24
-        3 => {
-            let need = count.checked_mul(3)?;
-            if data.len() < need {
-                return None;
-            }
-            let cap = count.checked_mul(4)?;
-            let mut out = alloc_u8_with_capacity(cap)?;
-            for c in data[..need].as_chunks::<3>().0 {
-                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
-            }
-            Some(out)
-        }
-        // RGBA32
-        4 => {
-            let need = count.checked_mul(4)?;
-            if data.len() < need {
-                return None;
-            }
-            let mut out = alloc_u8_with_capacity(need)?;
-            out.extend_from_slice(&data[..need]);
-            Some(out)
-        }
-        // ARGB32
-        5 => {
-            let need = count.checked_mul(4)?;
-            if data.len() < need {
-                return None;
-            }
-            let mut out = alloc_u8_with_capacity(need)?;
-            for c in data[..need].as_chunks::<4>().0 {
-                out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
-            }
-            Some(out)
-        }
-        // BGRA32
-        14 => {
-            let need = count.checked_mul(4)?;
-            if data.len() < need {
-                return None;
-            }
-            let mut out = alloc_u8_with_capacity(need)?;
-            for c in data[..need].as_chunks::<4>().0 {
-                out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
-            }
-            Some(out)
-        }
-        // DXT1 (BC1)
-        10 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc1(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // DXT5 (BC3)
-        12 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc3(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // BC7
-        25 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc7(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // DXT1Crunched (28) / DXT5Crunched (29) / ETC_RGB4Crunched (64) / ETC2_RGBA8Crunched (65)
-        28 | 29 | 64 | 65 => {
-            let mut buf = alloc_u32_buf(count)?;
-            if texture2ddecoder::decode_unity_crunch(data, w, h, &mut buf).is_ok() {
-                return u32_bgra_to_rgba(&buf);
-            }
-            if texture2ddecoder::decode_crunch(data, w, h, &mut buf).is_ok() {
-                return u32_bgra_to_rgba(&buf);
-            }
-            None
-        }
-        // ETC_RGB4
-        34 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc1(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // ETC2_RGB
-        45 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc2_rgb(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        // ETC2_RGBA8
-        47 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc2_rgba8(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        _ => None,
-    }
-}
-
-fn encode_flipped_png(mut rgba: Vec<u8>, width: u32, height: u32) -> Option<Vec<u8>> {
-    if width == 0 || height == 0 {
-        return None;
-    }
-    let row_bytes = (width as usize).checked_mul(4)?;
-    let total_bytes = row_bytes.checked_mul(height as usize)?;
-    if rgba.len() < total_bytes {
-        return None;
-    }
-    let buf = &mut rgba[..total_bytes];
-    // 별도 버퍼 할당 없이 제자리에서 상하 행을 맞바꾼다.
-    let mut top = 0usize;
-    let mut bot = height as usize;
-    while top + 1 < bot {
-        bot -= 1;
-        let top_start = top * row_bytes;
-        let bot_start = bot * row_bytes;
-        let (upper, lower) = buf.split_at_mut(bot_start);
-        upper[top_start..top_start + row_bytes].swap_with_slice(&mut lower[..row_bytes]);
-        top += 1;
-    }
-    let mut out = Vec::new();
-    {
-        let mut enc = png::Encoder::new(Cursor::new(&mut out), width, height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().ok()?;
-        writer.write_image_data(buf).ok()?;
-    }
-    Some(out)
 }
 
 /// 파일·폴더 이름을 Windows/macOS/Linux 모두에서 안전하게 만든다.
@@ -990,28 +825,6 @@ mod tests {
         );
         let matched = match_cover("Score_1-10_hard", &idx).expect("cover match");
         assert_eq!(matched.name, "Thumbnail_1-10");
-    }
-
-    #[test]
-    fn encode_flipped_png_flips_in_place_for_odd_and_even_heights() {
-        // 2x3 RGBA: row0=red, row1=green, row2=blue
-        let src = vec![
-            255, 0, 0, 255, 255, 0, 0, 255,
-            0, 255, 0, 255, 0, 255, 0, 255,
-            0, 0, 255, 255, 0, 0, 255, 255,
-        ];
-        let png_bytes = encode_flipped_png(src, 2, 3).expect("png encode");
-        let decoder = png::Decoder::new(Cursor::new(&png_bytes));
-        let mut reader = decoder.read_info().expect("png header");
-        let mut out = vec![0; reader.output_buffer_size()];
-        reader.next_frame(&mut out).expect("png frame");
-        assert_eq!(&out[0..4], &[0, 0, 255, 255]);
-        assert_eq!(&out[8..12], &[0, 255, 0, 255]);
-        assert_eq!(&out[16..20], &[255, 0, 0, 255]);
-
-        assert!(decode_unity_texture(&[0u8; 4], 0, 1, 4).is_none());
-        assert!(decode_unity_texture(&[0u8; 4], MAX_TEXTURE_DIM + 1, 1, 4).is_none());
-        assert!(decode_unity_texture(&[], 2, 2, 4).is_none());
     }
 
     #[test]
